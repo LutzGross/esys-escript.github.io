@@ -79,12 +79,18 @@ class RosenFunc(CostFunction):
 
     def getInverseHessianApproximation(self, r, m, *args, initializeHessian=False):
         """
-        returns a vectore of an approximation of the Hessian inverse at m for vector r.
+        returns a vector of an approximation of the Hessian inverse at m for vector r.
+        The approximation must be positive definite (PD) so that the search direction
+        is a descent direction. The Hessian of the Rosenbrock function is indefinite
+        away from the minimum, so it is made PD by replacing its eigenvalues by their
+        absolute values (and very small ones by minEigenvalue).
         """
         # here the Hessian is updated in the first iteration step and when
         # the BFGS is restarted after a breakdown.
         if initializeHessian:
-            self.invH = np.linalg.inv(rosen_hess(m))
+            minEigenvalue = 1e-8
+            eigenvalues, V = np.linalg.eigh(rosen_hess(m))
+            self.invH = (V / np.maximum(abs(eigenvalues), minEigenvalue)) @ V.T
         return self.invH.dot(r)
 
     def getNorm(self, m):

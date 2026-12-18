@@ -124,7 +124,8 @@ class RosenFunc(CostFunction):
 
     def getInverseHessianApproximation(self, r, m, *args, initializeHessian=False):
         if initializeHessian:
-            self.invH = np.linalg.inv(rosen_hess(m))
+            eigenvalues, V = np.linalg.eigh(rosen_hess(m))
+            self.invH = (V / np.maximum(abs(eigenvalues), 1e-8)) @ V.T
         return self.invH.dot(r)
 
     def getNorm(self, m):
@@ -132,6 +133,15 @@ class RosenFunc(CostFunction):
 \end{python}
 Here the Hessian is calculated and inverted only when the minimizer asks for
 the Hessian approximation to be initialized.
+The inverse Hessian approximation must be positive definite, otherwise the
+search direction may not be a descent direction and the minimization can
+break down.
+The Hessian $H$ of the Rosenbrock function is indefinite away from the
+minimum. It is therefore made positive definite: with the eigenvalue
+decomposition $H = V \, \mbox{diag}(\lambda) \, V^T$ the approximation
+$V \, \mbox{diag}(1/\max(|\lambda|, 10^{-8})) \, V^T$ is used, which keeps
+the directions and scales of $H$ but turns negative curvature into positive
+curvature.
 The example \file{rosenbrock.py} returns the value of the cost function as
 two terms instead of using \function{rosen}, see
 Section~\ref{SEC:Minimizer:Values}.
@@ -227,8 +237,8 @@ initialization. With the default \var{None} it is initialized only in the
 first iteration step and after a breakdown.
 This is useful if the approximation depends on $m$, as it is the case for the
 Rosenbrock example, and is expensive to build: for \class{MinimizerLBFGS}
-the example needs 241 cost function evaluations with the default and about
-160 with $n=10$.
+the example needs 231 cost function evaluations with the default and 154
+with $n=10$.
 \end{description}
 \class{MinimizerNLCG} uses the same options except \var{truncation} and
 \var{scaleSearchDirection}.
