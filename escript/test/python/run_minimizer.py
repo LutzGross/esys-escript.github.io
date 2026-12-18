@@ -24,7 +24,8 @@ http://www.apache.org/licenses/LICENSE-2.0"""
 __url__="https://github.com/LutzGross/esys-escript.github.io"
 
 from esys.escript.minimizer import MinimizerLBFGS, MinimizerNLCG, CostFunction, MinimizerException, \
-    MinimizerIterationIncurableBreakDown
+    MinimizerIterationIncurableBreakDown, LineSearch, EvalutedPhi, CostFunction1DEvaluationFactory, \
+    LineSearchStepBelowResolutionError
 import esys.escriptcore.utestselect as unittest
 from esys.escriptcore.testing import *
 import sys
@@ -169,6 +170,41 @@ class QuadraticCountInitializations(Quadratic):
                 self.numInitializations += 1
             return r
 
+class Distance(CostFunction):
+        """
+        F(m) = 1/2 |m - c|^2: with the default inverse Hessian approximation (the
+        identity) the search direction p = c - m is the exact step to the minimum.
+        """
+        def __init__(self, c):
+            super().__init__()
+            self.c = np.array(c)
+
+        def getDualProduct(self, m, g):
+            return np.dot(m, g)
+
+        def getNorm(self, m):
+            return np.linalg.norm(m)
+
+        def getValue(self, m, *args):
+            return 0.5 * np.sum((m - self.c) ** 2)
+
+        def getGradient(self, m, *args):
+            return m - self.c
+
+class Test_LineSearch(unittest.TestCase):
+    def testStepBelowResolution(self):
+        """
+        the optimal step alpha=1 is below alphaMin: the line search cannot find a step
+        with sufficient decrease and reports a step below the resolution
+        """
+        F = Distance(c=np.ones((3,)))
+        m = F.c - 1e-6
+        p = F.c - m
+        phi_0 = EvalutedPhi(CostFunction1DEvaluationFactory(m, p, costfunction=F), alpha=0.)
+        ls = LineSearch()
+        ls.setOptions(alphaMin=100.)
+        self.assertRaises(LineSearchStepBelowResolutionError, ls.run, phi_0, 200.)
+
 class CommonMinimizerTests(object):
         """
         tests for all minimizers (restart after a breakdown, initialization of
@@ -216,6 +252,23 @@ class CommonMinimizerTests(object):
             solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
             solve.run(np.zeros((5,)))
             self.assertTrue(np.allclose(solve.getResult(), F.m_true))
+
+        def testStepBelowResolution(self):
+            """
+            the initial guess is so close to the minimum that the step to the minimum
+            is below relAlphaMin*|m|: converged if relAlphaMin <= m_tol, otherwise
+            an incurable breakdown.
+            """
+            c = np.array([1., 2., 3., 4., 5.])
+            m0 = c * (1 + 1e-10)
+            F = Distance(c)
+            solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+            solve.setOptions(relAlphaMin=1e-8)
+            solve.run(m0)
+            self.assertTrue(np.allclose(solve.getResult(), c, rtol=1e-9))
+            solve = self.MINIMIZER(F, m_tol=1e-9, grad_tol=None, iterMax=100)
+            solve.setOptions(relAlphaMin=1e-8)
+            self.assertRaises(MinimizerIterationIncurableBreakDown, solve.run, m0)
 
         def testIncurableBreakDown(self):
             F = QuadraticBadPreconditioner(alwaysBad=True)

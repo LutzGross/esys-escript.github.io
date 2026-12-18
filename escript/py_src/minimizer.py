@@ -310,6 +310,15 @@ class LineSearchZoomError(LineSearchTerminationError):
     pass
 
 
+class LineSearchStepBelowResolutionError(LineSearchZoomError):
+    """
+    Exception thrown if zoom failed to find an alpha with sufficient decrease because
+    the step along the search direction is too small to be resolved: the minimum of
+    the quadratic interpolation of phi is below the minimal step length alphaMin.
+    """
+    pass
+
+
 class LineSearchSearchDirectionError(LineSearchTerminationError):
     """
     Exception thrown if The search direction is not a descent direction.
@@ -477,6 +486,8 @@ class LineSearch(object):
         :param alpha: initial step length. If grad_Fm is properly scaled alpha=1 is a
                       reasonable starting value.
         :return: ``EvaluatePhi`` for the step found
+        :raises LineSearchStepBelowResolutionError: if no step with sufficient decrease is
+            found because the step along the search direction is below ``alphaMin``
         :raises LineSearchTerminationError: if no step with sufficient decrease is found
         """
         # testing parameters:
@@ -537,6 +548,10 @@ class LineSearch(object):
 
         if not success:
             if phi_alpha is phi_0:
+                alpha_q = self._quadraticMinimum(phi_0, self._zoom_phi_hi)
+                if alpha_q is not None and alpha_q < self._alphaMin:
+                    raise LineSearchStepBelowResolutionError(
+                        "Step alpha=%g along the search direction is below alphaMin=%g." % (alpha_q, self._alphaMin))
                 raise LineSearchZoomError("Zoom failed to find an alpha with sufficient decrease.")
             self.lslogger.info("Zoom failed. Step alpha=%g with sufficient decrease is used." % phi_alpha.alpha)
         self.lslogger.info("Line search completed after %d steps (alpha=%g, phi(alpha)=%g)." % (iterCount, phi_alpha.alpha, phi_alpha.getVal()))
@@ -673,15 +688,29 @@ class LineSearch(object):
             if not width < self._zoom_reductionMin * width2:
                 self.zoomlogger.debug(
                     "Zoom is terminated due to insufficient search interval reduction (%g -> %g)." % (width2, width))
+                self._zoom_phi_hi = phi_hi
                 return phi_lo, False
 
             if width < self._alphaWidthMin:
                 self.zoomlogger.debug("Zoom is terminated due to small search interval for alpha (=%g)." % width)
+                self._zoom_phi_hi = phi_hi
                 return phi_lo, False
 
             iterCount += 1
         self.zoomlogger.debug("Zoom is terminated (exceeded max iterations).")
+        self._zoom_phi_hi = phi_hi
         return phi_lo, False
+
+    def _quadraticMinimum(self, phi_0, phi_a):
+        """
+        returns the minimum of the quadratic polynomial P with P(0)=phi(0),
+        P'(0)=phi'(0) and P(a)=phi(a) or None if P is not convex.
+        """
+        a = phi_a.alpha
+        curvature = phi_a.getVal() - phi_0.getVal() - phi_0.getDiff() * a
+        if not curvature > 0:
+            return None
+        return - phi_0.getDiff() * a * a / (2. * curvature)
 
     def _bisection(self, phi_lo, phi_hi):
         """
@@ -1133,6 +1162,17 @@ class AbstractMinimizer(object):
         self.logger.info("Starting line search with alpha  = %g." % (alpha, ))
         return alpha
 
+    def _isStepBelowTolerance(self, e):
+        """
+        returns True if the line search failed with exception `e` because the step
+        along the search direction is below the resolution ``relAlphaMin * |m|`` and
+        this is below the tolerance ``m_tol * |m|``, so the solution has converged.
+        """
+        if isinstance(e, LineSearchStepBelowResolutionError) and self._relAlphaMin <= self._m_tol:
+            self.logger.info("Solution has converged: next step is below relAlphaMin*|m| <= m_tol*|m| (%s)" % str(e))
+            return True
+        return False
+
     def _isHessianInitializationDue(self, steps):
         """
         returns True if the inverse Hessian approximation is to be initialized
@@ -1242,6 +1282,9 @@ class MinimizerLBFGS(AbstractMinimizer):
                 try:
                     phi_new = self.getLineSearch().run(phi, alpha)
                 except LineSearchTerminationError as e:
+                    if self._isStepBelowTolerance(e):
+                        converged = True
+                        break
                     self.logger.debug("Line search failed: %s. BFGS is restarted." % str(e))
                     break_down = True
                     break
@@ -1424,6 +1467,9 @@ class MinimizerNLCG(AbstractMinimizer):
             try:
                 phi_new = self.getLineSearch().run(phi, alpha)
             except LineSearchTerminationError as e:
+                if self._isStepBelowTolerance(e):
+                    converged = True
+                    break
                 if not iterCount > iterCount_last_break_down:
                     self.logger.warning(">>>>>>>>>> Incurable breakdown! <<<<<<<<<<")
                     raise MinimizerIterationIncurableBreakDown("Gave up after %d steps." % iterCount)

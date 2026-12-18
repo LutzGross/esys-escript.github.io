@@ -169,8 +169,15 @@ The tolerances $m_{tol}$ and $g_{tol}$ are set with the arguments
 \member{setTolerance} changes only the tolerances which are given.
 Setting \var{grad_tol=None} switches the
 test~(\ref{EQ:Minimizer:gradtol}) off.
-The iteration also terminates when the search direction is so small that
-even the largest step of the line search does not change $m$ noticeably.
+The iteration also terminates when the search direction is zero or so small
+that even the largest step of the line search does not change $m$ noticeably,
+and when the line search finds no step with sufficient decrease because the
+step to the minimum along the search direction is shorter than the resolution
+$\var{relAlphaMin} \cdot \|m\|$, see the option \var{relAlphaMin} below.
+The latter happens for instance in quadratically convergent iterations, where
+the last step is still slightly larger than $m_{tol}\cdot\|m\|$ while the
+next step is already far below it. This is counted as convergence only if
+$\var{relAlphaMin} \le m_{tol}$; otherwise it is a breakdown.
 Note that the tolerances should not be chosen too small: as $F$ is
 nearly quadratic near the minimum, a relative change of $m$ of size
 $\epsilon$ changes $F$ by a relative amount of order $\epsilon^2$, which is
