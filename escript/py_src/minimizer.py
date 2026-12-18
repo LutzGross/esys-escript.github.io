@@ -110,7 +110,8 @@ class CostFunction1DEvaluationFactory(object):
 
     def getValue(self, a, args=None):
         """
-        returns value F(m+a*p). If the arguments args==None, args is calculated
+        returns value F(m+a*p). If the arguments args==None, args is calculated.
+
         :param a: scaling factor of search direction
         :type a: ``float``
         :param args: arguments appropriate for ``Costfunction``
