@@ -21,7 +21,34 @@ __license__ = """Licensed under the Apache License, version 2.0
 http://www.apache.org/licenses/LICENSE-2.0"""
 __url__ = "https://github.com/LutzGross/esys-escript.github.io"
 
-__all__ = ['CostFunction']
+__all__ = ['CostFunction', 'getTotalCostFunctionValue']
+
+import numbers
+
+
+def getTotalCostFunctionValue(values):
+    """
+    Returns the total value of a cost function from the value returned by
+    `CostFunction.getValue`.
+
+    ``getValue`` can return a ``float`` or an iterable of terms, for instance
+    ``(misfit, regularization)``, whose ``sum`` is the total value. The terms can
+    be evaluated separately in postprocessing, for example to compare the misfit
+    with the regularization.
+
+    :param values: value returned by `CostFunction.getValue`
+    :type values: ``float`` or an iterable that is a valid argument for ``sum``
+    :return: total value
+    :rtype: ``float``
+    """
+    if isinstance(values, numbers.Number):
+        return float(values)
+    try:
+        terms = iter(values)
+    except TypeError:
+        # not iterable, for instance a 0-d numpy array:
+        return float(values)
+    return float(sum(terms))
 
 class CostFunction(object):
     """
@@ -89,9 +116,10 @@ class CostFunction(object):
 
     def __call__(self, m, *args):
         """
-        short for `sum(getValueAndCount(m, *args))`.
+        returns the total value of *F(m)* as a ``float``. This is short for
+        ``getTotalCostFunctionValue(getValueAndCount(m, *args))``.
         """
-        return self.getValueAndCount(m, *args)
+        return getTotalCostFunctionValue(self.getValueAndCount(m, *args))
     
     def getDualProductAndCount(self, m, r):
         """
@@ -245,9 +273,16 @@ class CostFunction(object):
         :param m: a solution approximation
         :type m: m-type
         :param args: pre-calculated values for ``m`` from `getArgumentsAndCount()`
-        :rtype: ``float`` or valid argument for ``sum``
+        :rtype: ``float`` or an iterable that is a valid argument for ``sum``
 
         :note: Overwrite this method to implement a cost function.
+        :note: Return an iterable of terms, for instance ``(misfit, regularization)``,
+               to make the individual terms available after minimization, see
+               `AbstractMinimizer.getResultValues` and the ``values_m`` argument of
+               the callback. The minimizer uses the ``sum`` of the terms as the value
+               of *F(m)*. Return a container (tuple, list, numpy array or a custom
+               iterable object) rather than a generator, as a generator can be
+               iterated only once and is therefore converted into a ``tuple``.
         """
         raise NotImplementedError
 

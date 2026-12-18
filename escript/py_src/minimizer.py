@@ -26,8 +26,34 @@ __all__ = ['MinimizerException', 'MinimizerIterationIncurableBreakDown',
 
 import numpy as np
 from .costfunctions import *
+from .costfunctions import getTotalCostFunctionValue
+import inspect
 import logging, sys
 EPSILON = sys.float_info.epsilon
+
+# The minimizers log to 'esys.minimizer' and its children. A library should not set
+# logging levels; the NullHandler only keeps the messages off stderr when the
+# application has not configured logging.
+logging.getLogger('esys.minimizer').addHandler(logging.NullHandler())
+
+
+def _storeCostFunctionValues(values):
+    """
+    Returns the value returned by `CostFunction.getValue` in a form that can be
+    stored and iterated more than once, together with its total as a ``float``.
+    An iterator (for instance a generator) is converted into a ``tuple``; any other
+    object is kept as it is.
+
+    :param values: value returned by `CostFunction.getValue`
+    :return: the values to store and their total
+    :rtype: ``tuple`` of the values and a ``float``
+    """
+    try:
+        if iter(values) is values:
+            values = tuple(values)
+    except TypeError:
+        pass
+    return values, getTotalCostFunctionValue(values)
 
 
 class MinimizerException(Exception):
@@ -89,11 +115,12 @@ class CostFunction1DEvaluationFactory(object):
         :type a: ``float``
         :param args: arguments appropriate for ``Costfunction``
         :type args: arguments appropriate for ``Costfunction`` or ``None``
-        :returns: value of F and corresponding args.
+        :returns: value of F as returned by ``CostFunction.getValue`` (a ``float``
+                  or an iterable of terms) and the corresponding args.
         """
         if args is None:
             args = self.getArgs(a)
-        v = self. costfunction.getValueAndCount(self.m + a * self.p, *args)
+        v = self.costfunction.getValueAndCount(self.m + a * self.p, *args)
         return v, args
 
     def getGrad(self, a, gradF=None, args=None):
@@ -124,7 +151,7 @@ class EvalutedPhi(object):
     Phi' (=gradPhi) but avoiding a recalculation of the arguments and full gradient once the Phi has been optimized
     via line serach and zoom.
     """
-    def __init__(self, factory, alpha=1., args=None, valF=None, gradF=None):
+    def __init__(self, factory, alpha=1., args=None, valF=None, gradF=None, values=None):
         """
         :param factory: factory class
         :type factory: ``CostFunction1DEvaluationFactory`` or similar
@@ -136,11 +163,22 @@ class EvalutedPhi(object):
         :type valF: ``float``
         :param gradF: gradient of ``CostFunction`` for `m+alpha*p` if known. is held at self.gradF
         :type gradF: appropriate for ``Costfunction``
+        :param values: value of F(m+alpha*p) as returned by ``CostFunction.getValue``
+                       if known (a ``float`` or an iterable of terms whose sum is
+                       `valF`). Is held at self.values. If `valF` is not given it is
+                       calculated from `values`.
         """
         self.factory = factory
         self.alpha = alpha
         self.args = args
+        self.values = None
         self.valF = valF
+        if values is not None:
+            self.values, total = _storeCostFunctionValues(values)
+            if self.valF is None:
+                self.valF = total
+        elif valF is not None:
+            self.values = valF
         self.gradF = gradF
         self.gradPhi = None
 
@@ -157,8 +195,19 @@ class EvalutedPhi(object):
         if self.valF is None:
             v, args = self.factory.getValue(self.alpha, self.args)
             self.args = args
-            self.valF = v
+            self.values, self.valF = _storeCostFunctionValues(v)
         return self.valF
+
+    def getValues(self):
+        """
+        Returns the value of F(m+alpha*p) as returned by ``CostFunction.getValue``,
+        that is a ``float`` or an iterable of terms whose sum is `getVal()`.
+        The value is calculated if it is not known yet.
+
+        :return: the cost function value(s) at alpha
+        """
+        self.getVal()
+        return self.values
 
     def getDiff(self):
         """
@@ -248,6 +297,13 @@ class LineSearchAlphaMaxError(LineSearchTerminationError):
     pass
 
 
+class LineSearchZoomError(LineSearchTerminationError):
+    """
+    Exception thrown if zoom failed to find an alpha with sufficient decrease.
+    """
+    pass
+
+
 class LineSearchSearchDirectionError(LineSearchTerminationError):
     """
     Exception thrown if The search direction is not a descent direction.
@@ -328,7 +384,7 @@ class LineSearch(object):
 
         :key alphaMin: minimum search length
         :type alphaMin: float
-        :default alphaMin: 1e-20
+        :default alphaMin: ``EPSILON`` (the minimizers reset it in each iteration from ``relAlphaMin``)
         :key alphaMax: maximum search length
         :type alphaMax: float
         :default alphaMax: 5000
@@ -337,7 +393,7 @@ class LineSearch(object):
         :default overStepFactor: 2.
         :key iterMax: maximum number of line search iterations
         :type iterMax: int
-        :default iterMax: 25
+        :default iterMax: 20
         :key c1: sufficient decrease condition factor c1
         :type c1: float
         :default c1: 1e-4
@@ -352,17 +408,17 @@ class LineSearch(object):
         :default inter_iterMax: 100
         :key inter_tol: tolerance to when minimizing interploted cost function
         :type inter_tol: float
-        :default inter_tol: 1.
+        :default inter_tol: 1e-6
         :key zoom_iterMax: maximum number of zoom iterations
         :type zoom_iterMax: int
-        :default zoom_iterMax: 20
+        :default zoom_iterMax: 30
         :key phiEpsilon: tolerance for `greater than` check of cost function values
         :type phiEpsilon: float
         :default phiEpsilon: ``np.sqrt(EPSILON)``
         :key alphaOffset: minimal relative distance of new alpha from boundaries
         :type alphaOffset: float
         :default alphaOffset: 1e-4
-        :key alphaWidthMin: minimal relative distance of new alpha from boundaries
+        :key alphaWidthMin: minimal width of the search interval for alpha in zoom
         :type alphaWidthMin: float
         :default alphaWidthMin: ``np.sqrt(EPSILON)``
         :key zoom_reductionMin: minimal reduction search interval length between zoom steps
@@ -407,12 +463,15 @@ class LineSearch(object):
         Line search method to minimize F(m+alpha*p)
         The iteration is terminated when the strong Wolfe conditions is fulfilled.
         See Chapter 3 of 'Numerical Optimization' by J. Nocedal for an explanation.
-    
+
+        If zoom fails to find a step with the strong Wolfe conditions but has found a
+        step with the sufficient decrease condition (W1), that step is returned.
+
         :param phi_0: ``EvaluatePhi`` for alpha=0
         :param alpha: initial step length. If grad_Fm is properly scaled alpha=1 is a
                       reasonable starting value.
-        :return: alpha
-    
+        :return: ``EvaluatePhi`` for the step found
+        :raises LineSearchTerminationError: if no step with sufficient decrease is found
         """
         # testing parameters:
         assert self._c1 < self._c2, "You need to set c1 < c2."
@@ -433,51 +492,48 @@ class LineSearch(object):
         if not diff_phi_0 < 0.:
             raise LineSearchSearchDirectionError("The search direction is not a descent direction")
     
-        success = False
         iterCount = 1
-
-        phi_alpha_old=phi_0
+        phi_alpha_old = phi_0
         phi_alpha = Phi(alpha)
-        while not success:
-            #phi_alpha, phi_alpha_old = phi_alpha_new, phi_alpha
+        while True:
             alpha = phi_alpha.alpha
             value_phi_alpha = phi_alpha.getVal()
             self.lslogger.info("Iteration %d, alpha=%g, phi(alpha)=%g" % (iterCount, alpha, value_phi_alpha))
-            # if (value_phi_alpha >  value_phi_0 + self._c1 * alpha *  diff_phi_0) or \
-            #        ( (not value_phi_alpha < phi_alpha_old.getVal() ) and (iterCount > 1)):
             if muchLarger(value_phi_alpha, value_phi_0 + self._c1 * alpha * diff_phi_0, vareps=self._phiEpsilon) or \
-                    (not muchLarger(phi_alpha_old.getVal(), value_phi_alpha,  vareps=self._phiEpsilon) and iterCount > 1):
+                    (not muchLarger(phi_alpha_old.getVal(), value_phi_alpha, vareps=self._phiEpsilon) and iterCount > 1):
+                # [alpha_old, alpha] meets (E1) or (E2) with alpha_hi=alpha -> (Z1) is fulfilled.
                 self.lslogger.debug("Sufficient decrease condition or decrease criterium are violated -> start zoom.")
-                # [ alpha_old, alpha] meets (E1) or (E2) (alpha_hi=alpha) -> (Z1) is fullfilled.
-                # Phi(alpha_old) 
-                phi_alpha_new, success = self.zoom(phi_alpha_old, phi_alpha, phi_0)
-            else:
-                # alpha meets sufficient decrease condition (W1) now!
-                diff_phi_alpha = phi_alpha.getDiff()
-                self.lslogger.debug("phi'(alpha)=%g" % (diff_phi_alpha,))
-                if np.abs(diff_phi_alpha) <= -self._c2 * diff_phi_0:  # check curvature condition (W2)
-                    phi_alpha_new, success = phi_alpha, True
-                    self.lslogger.debug("Strong Wolfe condition is fulfilled. We are done.")
-                elif diff_phi_alpha >= 0:  #
-                    # [ alpha, alpha_old ] has alpha with strong wolf condition
-                    self.lslogger.debug("Positive phi'(alpha).")
-                    phi_alpha_new, success = self.zoom(phi_alpha, phi_alpha_old, phi_0)
-            #    else:
-            if not success:
-                    phi_alpha=phi_alpha_old
-                    # the factor is arbitrary as long as there is sufficient increase
-                    alpha_new = self._overStepFactor * alpha + (1 - self._overStepFactor) * self._alphaMin
-                    self.lslogger.debug("Search interval extended.")
-                    if alpha_new > self._alphaMax:
-                        raise LineSearchAlphaMaxError(
-                            "Line search terminated as maximal alpha (=%d) reached. " % self._alphaMax)
-                    phi_alpha_new, success = Phi(alpha_new), False
+                phi_alpha, success = self.zoom(phi_alpha_old, phi_alpha, phi_0)
+                break
+            # alpha meets the sufficient decrease condition (W1) now:
+            diff_phi_alpha = phi_alpha.getDiff()
+            self.lslogger.debug("phi'(alpha)=%g" % (diff_phi_alpha,))
+            if np.abs(diff_phi_alpha) <= -self._c2 * diff_phi_0:  # check curvature condition (W2)
+                self.lslogger.debug("Strong Wolfe condition is fulfilled. We are done.")
+                success = True
+                break
+            if diff_phi_alpha >= 0:
+                # [alpha, alpha_old] contains an alpha with the strong Wolfe condition (E3)
+                self.lslogger.debug("Positive phi'(alpha) -> start zoom.")
+                phi_alpha, success = self.zoom(phi_alpha, phi_alpha_old, phi_0)
+                break
+            # phi is still decreasing at alpha: extend the search interval.
+            # The factor is arbitrary as long as there is sufficient increase.
             iterCount += 1
-            phi_alpha, phi_alpha_old = phi_alpha_new, phi_alpha
             if iterCount > self._iterMax:
                 raise LineSearchIterMaxReachedError("Maximum number of iteration steps (=%d) reached." % self._iterMax)
-    
-        self.lslogger.info("Line search completed after %d steps (alpha=%g, phi(alpha)=%g)." % (iterCount-1, phi_alpha.alpha, phi_alpha.getVal()))
+            alpha_new = self._overStepFactor * alpha + (1 - self._overStepFactor) * self._alphaMin
+            if alpha_new > self._alphaMax:
+                raise LineSearchAlphaMaxError(
+                    "Line search terminated as maximal alpha (=%g) reached. " % self._alphaMax)
+            self.lslogger.debug("Search interval extended.")
+            phi_alpha_old, phi_alpha = phi_alpha, Phi(alpha_new)
+
+        if not success:
+            if phi_alpha is phi_0:
+                raise LineSearchZoomError("Zoom failed to find an alpha with sufficient decrease.")
+            self.lslogger.info("Zoom failed. Step alpha=%g with sufficient decrease is used." % phi_alpha.alpha)
+        self.lslogger.info("Line search completed after %d steps (alpha=%g, phi(alpha)=%g)." % (iterCount, phi_alpha.alpha, phi_alpha.getVal()))
         return phi_alpha
 
     def zoom(self, phi_lo, phi_hi, phi_0):
@@ -500,6 +556,11 @@ class LineSearch(object):
 
         See Chapter 3 of 'Numerical Optimization' by J. Nocedal for an explanation.
         Interpolation options are linear, quadratic, cubic or Newton interpolation.
+
+        :return: the ``EvaluatePhi`` found and a flag that is True if it fulfills the
+                 strong Wolfe conditions. If the flag is False the returned
+                 ``EvaluatePhi`` is the current alpha_lo, which is `phi_0` or fulfills
+                 the sufficient decrease condition (W1).
         """
         def addToHistory(phi):
             if self._inter_order > 1:
@@ -513,7 +574,7 @@ class LineSearch(object):
             else:
                 if len(hist_phi) > self._inter_order + 1:
                     hist_phi.pop(-2)
-        assert self._zoom_reductionMin > 0 and self._zoom_reductionMin <= 1., "zoom_reductionMin (=%g) must be in ]0,1]."
+        assert self._zoom_reductionMin > 0 and self._zoom_reductionMin <= 1., "zoom_reductionMin (=%g) must be in ]0,1]." % self._zoom_reductionMin
         # let the show begin:
         iterCount = 1
         if phi_hi == phi_0:
@@ -606,15 +667,15 @@ class LineSearch(object):
             if not width < self._zoom_reductionMin * width2:
                 self.zoomlogger.debug(
                     "Zoom is terminated due to insufficient search interval reduction (%g -> %g)." % (width2, width))
-                return new_phi, False
+                return phi_lo, False
 
             if width < self._alphaWidthMin:
                 self.zoomlogger.debug("Zoom is terminated due to small search interval for alpha (=%g)." % width)
-                return new_phi, False
+                return phi_lo, False
 
             iterCount += 1
         self.zoomlogger.debug("Zoom is terminated (exceeded max iterations).")
-        return new_phi, False
+        return phi_lo, False
 
     def _bisection(self, phi_lo, phi_hi):
         """
@@ -643,7 +704,7 @@ class LineSearch(object):
 
     def _cubicinterpolate(self, hist_phi):
         """
-        find next alpha by quadratic  interpolation
+        find next alpha by cubic interpolation
         P(0)=phi(0), P'(0)=phi'(0),  P(alpha[0])=phi(alpha[0]), P(alpha[1])=phi(alpha[1])
         """
         assert len(hist_phi) > 2
@@ -658,6 +719,9 @@ class LineSearch(object):
         tmpB = hist_phi[1].getVal() - hist_phi[-1].getVal() - hist_phi[-1].getDiff() * hist_phi[1].alpha
         a = (a0s * tmpA - a1s * tmpB) / denom
         b = (-a0c * tmpA + a1c * tmpB) / denom
+        if a == 0:
+            self.zoomlogger.debug("Root calculation failed (cubic term vanishes).")
+            raise LineSearchInterpolationBreakDownError("Root calculation failed (cubic term vanishes).")
         deter = b * b - 3.0 * a * hist_phi[-1].getDiff()
         if deter < 0:
             self.zoomlogger.debug("Root calculation failed (deter < 0).")
@@ -712,8 +776,7 @@ class LineSearch(object):
             else:
                 point = newpoint
         self.zoomlogger.debug("Higher order interpolation failed (exceeded max iterations).")
-        LineSearchInterpolationBreakDownError("Higher order interpolation failed (exceeded max iterations).")
-        return point
+        raise LineSearchInterpolationBreakDownError("Higher order interpolation failed (exceeded max iterations).")
 
 
 class MinimizerMaxIterReached(MinimizerException):
@@ -731,9 +794,18 @@ class MinimizerIterationIncurableBreakDown(MinimizerException):
     pass
 
 
+_UNSET = object()  # marks an argument that was not given
+
+
 class AbstractMinimizer(object):
     """
     Base class for function minimization methods.
+
+    The cost function `F` can return a ``float`` or an iterable of terms (for
+    instance ``(misfit, regularization)``) from ``getValue``. The minimizer uses
+    the sum of the terms as the value of `F` and keeps the terms with it: they are
+    passed to the callback as ``values_m`` and are available after the
+    minimization through `getResultValues`.
     """
     __line_search = None
     __F = None
@@ -747,9 +819,6 @@ class AbstractMinimizer(object):
     _scaleSearchDirection = True
     _initialAlpha = 1.
 
-    # updated during iteration
-    __initializeHessian = None
-
     def __init__(self, F=None, m_tol=1e-4, grad_tol=1e-8, iterMax=300, logger=None):
         """
         Initializes a new minimizer for a given cost function.
@@ -759,22 +828,28 @@ class AbstractMinimizer(object):
         :param m_tol: relative tolerance for solution `m` for termination of iteration
         :type m_tol: `float`
         :default m_tol: 1e-4
-        :param grad_tol: tolerance for gradient relative to initial costfunction value for termination of iteration
-        :type grad_tol: `float`
+        :param grad_tol: relative tolerance for the change of the cost function value
+                         for termination of iteration, see `setOptions`.
+                         ``None`` switches this test off.
+        :type grad_tol: `float` or ``None``
         :default grad_tol: 1e-8
         :parameter iterMax: maximium number of iterations.
         :type iterMax: `int`
         :default iterMax: 300
+        :param logger: logger to be used. If not set 'esys.minimizer.<class name>' is used.
+        :type logger: ``logging.Logger``
         """
         if logger is None:
             self.logger = logging.getLogger('esys.minimizer.%s' % self.__class__.__name__)
-            self.logger.setLevel(logging.ERROR)
         else:
             self.logger = logger
         self.setCostFunction(F)
         self.__line_search = LineSearch(self.logger)
         self._result = None
+        self._result_F = None
+        self._result_values = None
         self._callback = None
+        self._callbackTakesValues = False
         self.setOptions(m_tol=m_tol, grad_tol=grad_tol, iterMax=iterMax)
 
     def setCostFunction(self, F):
@@ -800,19 +875,23 @@ class AbstractMinimizer(object):
         """
         return self.__line_search
 
-    def setTolerance(self, m_tol=1e-4, grad_tol=1e-4):
+    def setTolerance(self, m_tol=_UNSET, grad_tol=_UNSET):
         """
-        Sets the tolerance for the stopping criterion. The minimizer stops
-        when an appropriate norm is less than `m_tol`.
+        Sets the tolerances for the stopping criteria, see `setOptions`.
+        Only the tolerances that are given are changed.
 
         :param m_tol: relative tolerance for solution `m` for termination of iteration
         :type m_tol: `float`
-        :default m_tol: 1e-4
-        :param grad_tol: tolerance for gradient relative to initial costfunction value for termination of iteration
-        :type grad_tol: `float`
-        :default grad_tol: 1e-8
+        :param grad_tol: relative tolerance for the change of the cost function value
+                         for termination of iteration. ``None`` switches this test off.
+        :type grad_tol: `float` or ``None``
         """
-        self.setOptions(m_tol=m_tol, grad_tol=grad_tol)
+        opts = {}
+        if m_tol is not _UNSET:
+            opts['m_tol'] = m_tol
+        if grad_tol is not _UNSET:
+            opts['grad_tol'] = grad_tol
+        self.setOptions(**opts)
 
     def setIterMax(self, iterMax=300):
         """
@@ -826,7 +905,7 @@ class AbstractMinimizer(object):
 
     def getOptions(self):
         """
-        returns a dictionary of LBFGS options
+        returns a dictionary of the minimizer options
         rtype: dictionary
         """
         return {'m_tol': self._m_tol, 'grad_tol': self._grad_tol, 'iterMax': self._iterMax, 'truncation': self._truncation,
@@ -836,14 +915,18 @@ class AbstractMinimizer(object):
 
     def setOptions(self, **opts):
         """
-        setOptions for LBFGS.  use       solver.setOptions( key = value)
+        Sets options for the minimizer.  use       solver.setOptions( key = value)
+
+        The iteration terminates when ``|m-m_old| <= m_tol * |m|`` or, if ``grad_tol``
+        is not ``None``, when ``|F(m)-F(m_old)| <= grad_tol * max(|F(m)|, |F(m_old)|)``.
 
         :key m_tol: relative tolerance for solution `m` for termination of iteration
         :type m_tol: `float`
         :default m_tol: 1e-4
-        :key grad_tol: tolerance for gradient relative to initial cost function value for termination of iteration
+        :key grad_tol: relative tolerance for the change of the cost function value for
+                       termination of iteration. ``None`` switches this test off.
         :type grad_tol: `float` or None
-        :default grad_tol: 1e-4
+        :default grad_tol: 1e-8
         :key truncation: sets the number of previous LBFGS iterations to keep
         :type truncation: `int`
         :default truncation: 30
@@ -866,9 +949,9 @@ class AbstractMinimizer(object):
         Example of usage::
 
             cf = DerivedCostFunction()
-            solver = MinimizerLBFGS(J=cf, m_tol=1e-5, grad_tol=1e-5, iterMax=300)
+            solver = MinimizerLBFGS(F=cf, m_tol=1e-5, grad_tol=1e-5, iterMax=300)
             solver.setOptions(truncation=20)
-            solver.getLineSearch().setOptions(zoom_relChangeMin=1e-7)
+            solver.getLineSearch().setOptions(zoom_iterMax=40)
             solver.run(initial_m)
             result = solver.getResult()
         """
@@ -884,8 +967,7 @@ class AbstractMinimizer(object):
                 else:
                     self._grad_tol = max(float(opts[o]), EPSILON)
             elif o == 'historySize' or o == 'truncation':
-                assert opts[o] > 2, "Trancation must be greater than 2."
-                self._truncation = max(0, int(opts[o]))
+                self._truncation = max(1, int(opts[o]))
             elif o == 'restart':
                 self._restart = max(int(opts[o]), 1)
             elif o == 'relAlphaMin':
@@ -901,15 +983,25 @@ class AbstractMinimizer(object):
         """
         Sets a callback function to be called after every iteration.
 
-            def callback(iterCount, m, norm_m, dm, Fm, gradFm, norm_grad_Fm, failed, args)
+            def callback(iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed, values_m)
 
-            with iteration count `iterCount`, current approximation `m`, last update `dm`, costfunction value `Fm`,
-            gradient `gradFm`, see method ``AbstractMinimizer.doCallback``
-
+        with iteration count `iterCount`, current approximation `m`, last update `dm`,
+        cost function value `Fm`, gradient `grad_Fm` and the cost function value(s)
+        `values_m` as returned by ``CostFunction.getValue``, see
+        `AbstractMinimizer.doCallback`. The argument `values_m` is passed only if the
+        callback has a parameter `values_m` or accepts arbitrary keyword arguments
+        (``**kwargs``).
         """
         if callback is not None and not callable(callback):
             raise TypeError("Callback function not callable.")
         self._callback = callback
+        self._callbackTakesValues = False
+        if callback is not None:
+            try:
+                params = inspect.signature(callback).parameters.values()
+            except (TypeError, ValueError):
+                params = []
+            self._callbackTakesValues = any(p.kind == p.VAR_KEYWORD or p.name == 'values_m' for p in params)
 
     def doCallback(self, **args):
         """
@@ -921,27 +1013,122 @@ class AbstractMinimizer(object):
         :type m: m-type (see ``CostFunction``)
         :key dm: last solution incerement
         :type dm: m-type (see ``CostFunction``) or None if iterCount==0
-        :norm_m: norm of current solution `m`
+        :key norm_m: norm of current solution `m`
         :type norm_m: ``float``
-        :key Fm: value of costs function for `m`
+        :key Fm: value of cost function for `m`
         :type Fm: ``float``
-        :key gradFm: gradient for `m`
-        :type gradFm: g-type (see ``CostFunction``)
-        :param args_m: arguments for `m`
+        :key values_m: value(s) of the cost function for `m` as returned by
+                       ``CostFunction.getValue``, a ``float`` or an iterable of terms
+                       whose sum is `Fm`. Only passed if the callback accepts it.
+        :key grad_Fm: gradient for `m`
+        :type grad_Fm: g-type (see ``CostFunction``)
+        :key args_m: arguments for `m`
         :type args_m: ``tuple``
-        :param failed: set if the step was unsuccessful.
+        :key failed: set if the step was unsuccessful.
         :type failed: ``bool``
         """
         if self._callback is not None:
             self.logger.debug("Callback called.")
+            if not self._callbackTakesValues:
+                args.pop('values_m', None)
             self._callback(**args)
 
     def getResult(self):
         """
         Returns the result of the minimization.
+
         :rtype: m-type
         """
         return self._result
+
+    def getResultValue(self):
+        """
+        Returns the cost function value for the result of the minimization.
+
+        :rtype: ``float``
+        """
+        return self._result_F
+
+    def getResultValues(self):
+        """
+        Returns the cost function value(s) for the result of the minimization as
+        returned by ``CostFunction.getValue``, that is a ``float`` or an iterable
+        of terms (for instance misfit and regularization) whose sum is
+        `getResultValue()`.
+        """
+        return self._result_values
+
+    def _setResult(self, m, Fm, values_m):
+        """
+        stores the current approximation and its cost function value(s).
+        """
+        self._result = m
+        self._result_F = Fm
+        self._result_values = values_m
+
+    def _evaluateCostFunction(self, m):
+        """
+        returns the arguments, gradient, norm, value(s) and total value of the cost
+        function for `m`.
+        """
+        F = self.getCostFunction()
+        args_m = F.getArgumentsAndCount(m)
+        grad_Fm = F.getGradientAndCount(m, *args_m)
+        norm_m = F.getNormAndCount(m)
+        values_m, Fm = _storeCostFunctionValues(F.getValueAndCount(m, *args_m))
+        return args_m, grad_Fm, norm_m, values_m, Fm
+
+    def _prepareLineSearch(self, m, p, norm_m, alpha):
+        """
+        sets the minimal step size of the line search for search direction `p` and
+        returns a valid initial step size for the line search based on `alpha`.
+        Returns ``None`` if the search direction is negligible, that is if even the
+        maximal step ``alphaMax * p`` is smaller than ``relAlphaMin * |m|``.
+        """
+        F = self.getCostFunction()
+        norm_p = F.getNormAndCount(p)
+        if not norm_p > 0:
+            raise MinimizerException("Search direction is zero.")
+        if norm_m > 0:
+            alphaMin = self._relAlphaMin * norm_m / norm_p
+        else:
+            alphaMin = self._relAlphaMin
+        alphaMax = self.getLineSearch().getOptions()['alphaMax']
+        if not alphaMin * 1.10 < 0.5 * alphaMax:
+            self.logger.info("Search direction is negligible: |p|=%g, |m|=%g." % (norm_p, norm_m))
+            return None
+        self.getLineSearch().setOptions(alphaMin=alphaMin)
+        # alpha is carried over from the last step and may have grown:
+        alpha = min(max(alpha, alphaMin * 1.10), 0.5 * alphaMax)
+        alpha_s = F.getSqueezeFactor(m, p)
+        if not alpha_s is None:
+            assert alpha_s > 0
+            self.logger.debug("Safe alpha value given as %g." % (alpha_s,))
+            alpha_s *= 0.5
+            if alpha_s > alphaMin:
+                alpha = min(alpha, alpha_s)
+        self.logger.info("Starting line search with alpha  = %g." % (alpha, ))
+        return alpha
+
+    def _isConverged(self, norm_m_new, norm_dm, Fm, Fm_new):
+        """
+        checks the stopping criteria for the step from `m` to `m_new`.
+        """
+        mtol_abs = norm_m_new * self._m_tol
+        if norm_dm <= mtol_abs:
+            self.logger.info("F(m) = %g" % Fm_new)
+            self.logger.info("Solution has converged: |m-m_old|=%g < |m|*m_tol=%g" % (norm_dm, mtol_abs))
+            return True
+        self.logger.info("Solution checked: |m-m_old|=%g, |m|*m_tol=%g" % (norm_dm, mtol_abs))
+        if not self._grad_tol is None:
+            Ftol_abs = self._grad_tol * max(abs(Fm), abs(Fm_new))
+            dFm = abs(Fm - Fm_new)
+            if dFm <= Ftol_abs:
+                self.logger.info("F(m) = %g" % Fm_new)
+                self.logger.info("Cost function value has converged: |F-Fold|=%g < grad_tol*max(|F|,|Fold|)=%g" % (dFm, Ftol_abs))
+                return True
+            self.logger.info("Cost function value checked: |F-Fold|=%g, grad_tol*max(|F|,|Fold|)=%g" % (dFm, Ftol_abs))
+        return False
 
     def run(self, m0):
         """
@@ -980,19 +1167,15 @@ class MinimizerLBFGS(AbstractMinimizer):
         assert self._relAlphaMin > 0.
         assert self._truncation > 0
         assert self._restart > 0
+        F = self.getCostFunction()
         # start the iteration:
         iterCount = 0
-        alpha = self._initialAlpha
         H_scale = None
-        self._result = m
-        args_m = self.getCostFunction().getArgumentsAndCount(m)
-        grad_Fm = self.getCostFunction().getGradientAndCount(m, *args_m)
-        norm_m = self.getCostFunction().getNormAndCount(m)
-        Fm = self.getCostFunction().getValueAndCount(m, *args_m)
-        #Fm_old = Fm
+        args_m, grad_Fm, norm_m, values_m, Fm = self._evaluateCostFunction(m)
+        self._setResult(m, Fm, values_m)
         self.logger.info("Initialization completed.")
 
-        self.doCallback(iterCount=0, m=m, dm=None, Fm=Fm, grad_Fm=grad_Fm,
+        self.doCallback(iterCount=0, m=m, dm=None, Fm=Fm, values_m=values_m, grad_Fm=grad_Fm,
                         norm_m=norm_m, args_m=args_m, failed=False)
 
         non_curable_break_down = False
@@ -1002,7 +1185,7 @@ class MinimizerLBFGS(AbstractMinimizer):
             k = 0
             break_down = False
             s_and_y = []
-            self.__initializeHessian=True
+            self.__initializeHessian = True
 
             while not converged and not break_down and k < self._restart and iterCount < self._iterMax:
                 self.logger.info("********** iteration %3d **********" % iterCount)
@@ -1010,107 +1193,79 @@ class MinimizerLBFGS(AbstractMinimizer):
                 # determine search direction
                 p = -self._twoLoop(H_scale, grad_Fm, s_and_y, m, args_m)
                 # Now we call the line search with F(m+alpha*p)
-                # at this point we know that grad F(m) is not zero?
-                phi=EvalutedPhi(CostFunction1DEvaluationFactory(m, p, costfunction=self.getCostFunction()),
-                                alpha=0., args=args_m, valF=Fm, gradF=grad_Fm)
-                if norm_m > 0:
-                    alphaMin = self._relAlphaMin * norm_m/self.getCostFunction().getNormAndCount(p)
-                else:
-                    alphaMin = self._relAlphaMin
-                self.getLineSearch().setOptions(alphaMin=alphaMin)
-                alpha = max(alpha, alphaMin * 1.10)
-                alpha_s = self.getCostFunction().getSqueezeFactor(m, p)
-                if not alpha_s is None:
-                    assert alpha_s >0
-                    self.logger.debug("Safe alpha value given as %g." % (alpha_s,))
-                    alpha_s*=0.5
-                    if alpha_s > alphaMin:
-                        alpha = min(alpha, alpha_s)
-                self.logger.info("Starting line search with alpha  = %g."% (alpha, ))
+                phi = EvalutedPhi(CostFunction1DEvaluationFactory(m, p, costfunction=F),
+                                  alpha=0., args=args_m, valF=Fm, gradF=grad_Fm, values=values_m)
+                # The (scaled) quasi-Newton direction p makes alpha=1 the natural
+                # first trial step. A step size carried over from the last line search
+                # would be accepted as long as it meets the Wolfe conditions and
+                # could keep the iteration at short steps.
+                alpha = self._prepareLineSearch(m, p, norm_m, self._initialAlpha)
+                if alpha is None:
+                    self.logger.info("Solution has converged: no further progress along search direction.")
+                    converged = True
+                    break
                 try:
                     phi_new = self.getLineSearch().run(phi, alpha)
-                    alpha = phi_new.alpha
-                    Fm_new = phi_new.valF
-                    grad_Fm_new = phi_new.gradF
-                    args_m_new = phi_new.args
                 except LineSearchTerminationError as e:
                     self.logger.debug("Line search failed: %s. BFGS is restarted." % str(e))
                     break_down = True
                     break
-                # this function returns a scaling alpha for the search
+                # the line search returns a scaling alpha for the search
                 # direction as well as the cost function evaluation and
-                # gradient for the new solution approximation x_new=x+alpha*p
+                # gradient for the new solution approximation m_new=m+alpha*p
+                alpha = phi_new.alpha
                 self.logger.debug("Search direction scaling found as alpha=%g" % alpha)
+                Fm_new = phi_new.getVal()
+                values_m_new = phi_new.getValues()
+                args_m_new = phi_new.args
+                grad_Fm_new = phi_new.gradF
                 # execute the step
                 delta_m = alpha * p
                 m_new = m + delta_m
-                norm_m_new = self.getCostFunction().getNormAndCount(m_new)
-                norm_dm = self.getCostFunction().getNormAndCount(delta_m)
-
-                self._result = m_new
-                converged = False
-
-                mtol_abs = norm_m_new * self._m_tol
-                flag = norm_dm <= mtol_abs
-                if flag:
-                    self.logger.info("F(m) = %g" % Fm_new)
-                    self.logger.info("Solution has converged: |m-m_old|=%g < |m|*m_tol=%g" % (norm_dm, mtol_abs))
-                    converged = True
-                    break
-                else:
-                    self.logger.info("Solution checked: |m-m_old|=%g, |m|*m_tol=%g" % (norm_dm, mtol_abs))
-                # unfortunately there is more work to do!
+                if args_m_new is None:
+                    args_m_new = F.getArgumentsAndCount(m_new)
                 if grad_Fm_new is None:
                     self.logger.debug("Calculating missing gradient.")
-                    args_new = self.getCostFunction().getArgumentsAndCount(m_new)
-                    grad_Fm_new = self.getCostFunction().getGradientAndCount(m_new, *args_new)
-
-                if not self._grad_tol is None:
-                    Ftol_abs = self._grad_tol * abs(max(abs(Fm), abs(Fm_new)))
-                    dFm = abs(Fm - Fm_new)
-                    flag = dFm <= Ftol_abs
-                    if flag:
-                        converged = True
-                        self.logger.info("F(m) = %g" % Fm_new)
-                        self.logger.info("Gradient has converged: |F-Fold|=%g < g_tol*max(|F|,|Fold|)=%g" % (dFm, Ftol_abs))
-                        break
-                    else:
-                        self.logger.info("Gradient checked: |F-Fold|=%g, g_tol*max(|F|,|Fold|)=%g" % (dFm, Ftol_abs))
-
-                delta_g = grad_Fm_new - grad_Fm
-                rho = self.getCostFunction().getDualProductAndCount(delta_m, delta_g)
-                if abs(rho) > 0:
-                    s_and_y.append((delta_m, delta_g, rho))
-                else:
-                    self.logger.debug("Break down detected (<dm,dg>=0).")
-                    break_down = True
-                    break
-                # move forward
+                    grad_Fm_new = F.getGradientAndCount(m_new, *args_m_new)
+                norm_m_new = F.getNormAndCount(m_new)
+                norm_dm = F.getNormAndCount(delta_m)
+                converged = self._isConverged(norm_m_new, norm_dm, Fm, Fm_new)
+                if not converged:
+                    delta_g = grad_Fm_new - grad_Fm
+                    rho = F.getDualProductAndCount(delta_m, delta_g)
+                # the step is accepted: move forward
                 m = m_new
                 grad_Fm = grad_Fm_new
                 Fm = Fm_new
+                values_m = values_m_new
                 args_m = args_m_new
                 norm_m = norm_m_new
                 k += 1
                 iterCount += 1
-                self.doCallback(iterCount=iterCount, m=m, dm=delta_m, Fm=Fm, grad_Fm=grad_Fm,
-                                norm_m=norm_m, args_m=args_m, failed=break_down)
+                self._setResult(m, Fm, values_m)
+                if not converged:
+                    if rho > 0:
+                        s_and_y.append((delta_m, delta_g, rho))
+                        # delete oldest vector pair
+                        if len(s_and_y) > self._truncation:
+                            s_and_y.pop(0)
+                        # an estimation of the inverse Hessian if it would be a scalar P=H_scale:
+                        # the idea is that
+                        #
+                        #      H*dm=dg
+                        #
+                        #  if there is a inverse Hessian approximation provided we use
+                        #
+                        #     H_scale*|dm|^2 = <dm, dg>=rho ->   H_scale =rho/|dm|^2
+                        H_scale = rho / norm_dm ** 2
+                        self.logger.info("Scale of Hessian = %g." % H_scale)
+                    else:
+                        # the update would make the inverse Hessian approximation indefinite:
+                        self.logger.debug("Curvature condition <dm,dg>=%g > 0 violated. Iteration is restarted." % rho)
+                        break_down = True
+                self.doCallback(iterCount=iterCount, m=m, dm=delta_m, Fm=Fm, values_m=values_m, grad_Fm=grad_Fm,
+                                norm_m=norm_m, args_m=args_m, failed=False)
 
-                # delete oldest vector pair
-                if k > self._truncation:
-                    s_and_y.pop(0)
-
-                if not break_down:
-                    # an estimation of the inverse Hessian if it would be a scalar P=H_scale:
-                    # the idea is that
-                    #
-                    #      H*dm=dg
-                    #
-                    #  if there is a inverse Hessian approximation provided we use
-                    #
-                    #     H_scale*|dm|^2 = <dm, dg>=rho ->   H_scale =rho/|dm|^2
-                    H_scale = rho/norm_dm ** 2
-                    self.logger.info("Scale of Hessian = %g." % H_scale)
             # case handling for inner iteration:
             if break_down:
                 if not iterCount > iterCount_last_break_down:
@@ -1118,25 +1273,18 @@ class MinimizerLBFGS(AbstractMinimizer):
                     self.logger.warning(">>>>> Incurable break down detected in step %d." % iterCount)
                 else:
                     iterCount_last_break_down = iterCount
-                    # Reset alpha: the line search may have reduced alpha to a
-                    # near-zero value before failing; carrying it into the next
-                    # restart cycle would cause an immediate second failure.
-                    alpha = self._initialAlpha
                     self.logger.debug("Break down detected in step %d. Iteration is restarted." % iterCount)
-            if not k < self._restart:
-                # Scheduled restart (not breakdown): reset breakdown counter so a
-                # breakdown in the next cycle isn't mistaken for consecutive failure.
-                iterCount_last_break_down = -1
+            elif not converged and not k < self._restart:
                 self.logger.debug("Iteration is restarted after %d steps." % iterCount)
 
-        # case handling for inner iteration:
-        if iterCount >= self._iterMax:
-            self.logger.warning(">>>>>>>>>> Maximum number of iterations reached! <<<<<<<<<<")
-            raise MinimizerMaxIterReached("Gave up after %d steps." % iterCount)
+        if converged:
+            self.logger.info("Success after %d iterations!" % iterCount)
         elif non_curable_break_down:
             self.logger.warning(">>>>>>>>>> Incurable breakdown! <<<<<<<<<<")
             raise MinimizerIterationIncurableBreakDown("Gave up after %d steps." % iterCount)
-        self.logger.info("Success after %d iterations!" % iterCount)
+        else:
+            self.logger.warning(">>>>>>>>>> Maximum number of iterations reached! <<<<<<<<<<")
+            raise MinimizerMaxIterReached("Gave up after %d steps." % iterCount)
         return self._result
 
     def _twoLoop(self, H_scale, grad_Fm, s_and_y, m, args_m):
@@ -1179,64 +1327,138 @@ class MinimizerLBFGS(AbstractMinimizer):
 ##############################################################################
 class MinimizerNLCG(AbstractMinimizer):
     """
-    Minimizer that uses the nonlinear conjugate gradient method
-    (Fletcher-Reeves variant).
+    Minimizer that uses the preconditioned nonlinear conjugate gradient method
+    (Polak-Ribiere+ variant). The inverse Hessian approximation of the cost
+    function (``getInverseHessianApproximation``) is used as preconditioner.
+    The preconditioner is initialized at the start and after every restart.
+
+    The options ``m_tol``, ``grad_tol``, ``iterMax``, ``restart``, ``relAlphaMin``
+    and ``initialAlpha`` are used; ``truncation`` and ``scaleSearchDirection`` are
+    ignored. The search direction is reset to the preconditioned steepest descent
+    direction after ``restart`` steps, if it is not a descent direction, and after
+    a line search failure.
+    See Chapter 5 of 'Numerical Optimization' by J. Nocedal for an explanation.
     """
+    _c2 = 0.4
 
-    def run(self, x):
+    def __init__(self, F=None, m_tol=1e-4, grad_tol=1e-8, iterMax=300, logger=None):
         """
-        The callback function is called with the following arguments:
-            k     - iteration number
-            x     - current estimate
-            Fm    - value of cost function at x
-            grad_Fm  - gradient of cost function at x
-            gnorm - norm of grad_Fm (stopping criterion)
+        Initializes a new minimizer for a given cost function. See
+        `AbstractMinimizer.__init__` for the arguments. The curvature condition
+        factor ``c2`` of the line search is set to 0.4 (<0.5) as recommended for
+        nonlinear conjugate gradient methods.
         """
-        # self.logger.setLevel(logging.DEBUG)
-        # self.lslogger.setLevel(logging.DEBUG)
-        i = 0
+        super().__init__(F=F, m_tol=m_tol, grad_tol=grad_tol, iterMax=iterMax, logger=logger)
+        self.getLineSearch().setOptions(c2=self._c2)
+
+    def run(self, m):
+        """
+        :param m: initial guess
+        :type m: m-type
+        :return: solution
+        :rtype: m-type
+        """
+        assert self._m_tol > 0.
+        if not self._grad_tol is None:
+            assert self._grad_tol > 0.
+        assert self._iterMax > 1
+        assert self._relAlphaMin > 0.
+        assert self._restart > 0
+        F = self.getCostFunction()
+        iterCount = 0
+        alpha = self._initialAlpha
+        args_m, grad_Fm, norm_m, values_m, Fm = self._evaluateCostFunction(m)
+        self._setResult(m, Fm, values_m)
+        self.logger.info("Initialization completed.")
+        self.doCallback(iterCount=0, m=m, dm=None, Fm=Fm, values_m=values_m, grad_Fm=grad_Fm,
+                        norm_m=norm_m, args_m=args_m, failed=False)
+
+        # preconditioned residual s and <s, grad F>:
+        s = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=True)
+        delta = F.getDualProductAndCount(s, grad_Fm)
+        p = -s
         k = 0
-        args = self.getCostFunction().getArgumentsAndCount(x)
-        r = -self.getCostFunction().getGradientAndCount(x, *args)
-        Fm = self.getCostFunction()(x, *args)
-        d = r
-        delta = self.getCostFunction().getDualProductAndCount(r, r)
-        delta0 = delta
-        gnorm0 = Lsup(r)
-        gnorm = gnorm0
-        alpha = 1
-        self._doCallback(k=i, x=x, Fm=Fm, grad_Fm=-r, gnorm=gnorm)
-
-        while i < self._iterMax and gnorm > self._m_tol * gnorm0:
-            self.logger.debug("iteration %d" % i)
-            self.logger.debug("grad F(m) = %s" % (-r))
-            self.logger.debug("d = %s" % d)
-            self.logger.debug("x = %s" % x)
-            F = CostFunction1DEvaluationFactory(x, d, costfunction=self.getCostFunction())
-            alpha, Fm, Fm_info, args_new = self.getLineSearch(F, x, d, -r, Fm, args, alpha=alpha)
-            self.logger.debug("alpha=%g" % alpha)
-            x = x + alpha * d
-            args = args_new
-
-            r = -self.getCostFunction().getGradientAndCount(x, *args) if Fm_info is None else -Fm_info
-            # Fletcher-Reeves version
-            delta_o = delta
-            delta = self.getCostFunction().getDualProductAndCount(r, r)
-            beta = delta / delta_o
-            d = r + beta * d
-            k = k + 1
-            if self.getCostFunction().getDualProductAndCount(r, d) <= 0:
-                d = r
+        converged = False
+        iterCount_last_break_down = -1
+        while not converged and iterCount < self._iterMax:
+            self.logger.info("********** iteration %3d **********" % iterCount)
+            self.logger.info("\tF(m) = %g" % Fm)
+            phi = EvalutedPhi(CostFunction1DEvaluationFactory(m, p, costfunction=F),
+                              alpha=0., args=args_m, valF=Fm, gradF=grad_Fm, values=values_m)
+            alpha = self._prepareLineSearch(m, p, norm_m, alpha)
+            if alpha is None:
+                self.logger.info("Solution has converged: no further progress along search direction.")
+                converged = True
+                break
+            try:
+                phi_new = self.getLineSearch().run(phi, alpha)
+            except LineSearchTerminationError as e:
+                if not iterCount > iterCount_last_break_down:
+                    self.logger.warning(">>>>>>>>>> Incurable breakdown! <<<<<<<<<<")
+                    raise MinimizerIterationIncurableBreakDown("Gave up after %d steps." % iterCount)
+                iterCount_last_break_down = iterCount
+                self.logger.debug("Line search failed: %s. Iteration is restarted." % str(e))
+                s = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=True)
+                delta = F.getDualProductAndCount(s, grad_Fm)
+                p = -s
                 k = 0
-            i += 1
-            gnorm = Lsup(r)
-            self._doCallback(k=i, x=x, Fm=Fm, grad_Fm=Fm_info, gnorm=gnorm)
-            self._result = x
+                alpha = self._initialAlpha
+                continue
+            alpha = phi_new.alpha
+            self.logger.debug("Search direction scaling found as alpha=%g" % alpha)
+            dphi_0 = phi.getDiff()  # = <p, grad F(m)>, known from the line search
+            Fm_new = phi_new.getVal()
+            values_m_new = phi_new.getValues()
+            args_m_new = phi_new.args
+            grad_Fm_new = phi_new.gradF
+            delta_m = alpha * p
+            m_new = m + delta_m
+            if args_m_new is None:
+                args_m_new = F.getArgumentsAndCount(m_new)
+            if grad_Fm_new is None:
+                grad_Fm_new = F.getGradientAndCount(m_new, *args_m_new)
+            norm_m_new = F.getNormAndCount(m_new)
+            norm_dm = F.getNormAndCount(delta_m)
+            converged = self._isConverged(norm_m_new, norm_dm, Fm, Fm_new)
+            grad_Fm_old = grad_Fm
+            # the step is accepted: move forward
+            m = m_new
+            grad_Fm = grad_Fm_new
+            Fm = Fm_new
+            values_m = values_m_new
+            args_m = args_m_new
+            norm_m = norm_m_new
+            k += 1
+            iterCount += 1
+            self._setResult(m, Fm, values_m)
+            if not converged:
+                restart = not k < self._restart
+                s_new = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=restart)
+                delta_new = F.getDualProductAndCount(s_new, grad_Fm)
+                if restart or not delta > 0:
+                    beta = 0.
+                else:
+                    # Polak-Ribiere+: beta = max(<s_new, g_new - g_old> / <s_old, g_old>, 0)
+                    beta = max((delta_new - F.getDualProductAndCount(s_new, grad_Fm_old)) / delta, 0.)
+                p = -s_new + beta * p
+                dphi_new = F.getDualProductAndCount(p, grad_Fm)
+                if beta > 0 and not dphi_new < 0:
+                    self.logger.debug("Not a descent direction. Search direction is reset.")
+                    p = -s_new
+                    dphi_new = -delta_new
+                    beta = 0.
+                if beta == 0.:
+                    k = 0
+                s, delta = s_new, delta_new
+                self.logger.debug("beta = %g" % beta)
+                # initial step for next line search from the change of phi'(0):
+                if dphi_new < 0:
+                    alpha = alpha * dphi_0 / dphi_new
+            self.doCallback(iterCount=iterCount, m=m, dm=delta_m, Fm=Fm, values_m=values_m, grad_Fm=grad_Fm,
+                            norm_m=norm_m, args_m=args_m, failed=False)
 
-        if i >= self._iterMax:
-            self.logger.warning(">>>>>>>>>> Maximum number of iterations %s reached! <<<<<<<<<<" % i)
-            raise MinimizerMaxIterReached("Gave up after %d steps." % i)
-
-        self.logger.info("Success after %d iterations! Initial/Final gradient=%e/%e" % (i, gnorm0, gnorm))
+        if not converged:
+            self.logger.warning(">>>>>>>>>> Maximum number of iterations reached! <<<<<<<<<<")
+            raise MinimizerMaxIterReached("Gave up after %d steps." % iterCount)
+        self.logger.info("Success after %d iterations!" % iterCount)
         return self._result
-

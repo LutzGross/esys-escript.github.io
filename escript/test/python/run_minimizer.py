@@ -23,7 +23,7 @@ __license__="""Licensed under the Apache License, version 2.0
 http://www.apache.org/licenses/LICENSE-2.0"""
 __url__="https://github.com/LutzGross/esys-escript.github.io"
 
-from esys.escript.minimizer import MinimizerLBFGS, CostFunction, MinimizerException
+from esys.escript.minimizer import MinimizerLBFGS, MinimizerNLCG, CostFunction, MinimizerException
 import esys.escriptcore.utestselect as unittest
 from esys.escriptcore.testing import *
 import sys
@@ -88,6 +88,52 @@ class MinDist(CostFunction):
                     self.h+=abs(m-self.data[:,i])**(self.p-2) #*self.p*(self.p-1)
             s = np.linalg.solve(np.diag(self.h), r)
             return s
+
+class MinDistTerms(MinDist):
+        """
+        MinDist returning the cost function value as two terms (first and second
+        half of the data points) whose sum is the value of MinDist.
+        """
+        def __init__(self, asGenerator=False, **kwargs):
+            super().__init__(**kwargs)
+            self.asGenerator = asGenerator
+
+        def getTerms(self, m):
+            d, n = self.data.shape
+            terms = [0., 0.]
+            for i in range(n):
+                terms[2 * i // n] += np.sum(abs(m - self.data[:, i]) ** self.p)
+            return terms
+
+        def getValue(self, m, *args):
+            terms = self.getTerms(m)
+            if self.asGenerator:
+                return (t for t in terms)
+            return tuple(terms)
+
+class Quadratic(CostFunction):
+        """
+        F(m) = 1/2 |A m - d|^2 + mu/2 |m|^2 with value terms (misfit, regularization)
+        """
+        def __init__(self, mu=0.1):
+            super().__init__()
+            rng = np.random.default_rng(1234)
+            self.A = rng.normal(size=(8, 5))
+            self.d = rng.normal(size=8)
+            self.mu = mu
+            self.m_true = np.linalg.solve(self.A.T @ self.A + mu * np.eye(5), self.A.T @ self.d)
+
+        def getDualProduct(self, m, g):
+            return np.dot(m, g)
+
+        def getNorm(self, m):
+            return np.linalg.norm(m)
+
+        def getValue(self, m, *args):
+            return 0.5 * np.sum((self.A @ m - self.d) ** 2), 0.5 * self.mu * np.sum(m ** 2)
+
+        def getGradient(self, m, *args):
+            return self.A.T @ (self.A @ m - self.d) + self.mu * m
 
 class Test_MinimizerBFGS(unittest.TestCase):
     TEST1 = { 'p' : 2.5,
@@ -215,6 +261,95 @@ class Test_MinimizerBFGS(unittest.TestCase):
         solve.run(m0)
         m = solve.getResult()
         self.assertTrue(np.allclose(m, F.m_true))
+
+    def testQuadratic(self):
+        """
+        a quadratic cost function without preconditioner: the cubic interpolation
+        in the line search breaks down and must fall back to a lower order.
+        """
+        F = Quadratic()
+        solve = MinimizerLBFGS(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+        solve.run(np.zeros((5,)))
+        self.assertTrue(np.allclose(solve.getResult(), F.m_true, rtol=1e-5))
+
+    def testValues(self):
+        """
+        cost function values returned as terms are kept with the total value
+        """
+        for asGenerator in (False, True):
+            F = MinDistTerms(asGenerator=asGenerator, **self.TEST1)
+            solve = MinimizerLBFGS(F, m_tol=1e-7, grad_tol=None, iterMax=100)
+            HIST = []
+            def CB(iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed, values_m):
+                HIST.append((Fm, values_m))
+            solve.setCallback(CB)
+            solve.run(np.zeros((F.dimension,)))
+            m = solve.getResult()
+            self.assertTrue(np.allclose(m, F.m_true))
+            values = solve.getResultValues()
+            self.assertIsInstance(values, tuple)
+            self.assertEqual(len(values), 2)
+            self.assertTrue(np.allclose(values, F.getTerms(m)))
+            self.assertAlmostEqual(solve.getResultValue(), sum(values))
+            self.assertAlmostEqual(F(m), sum(values))
+            self.assertTrue(len(HIST) > 1)
+            for Fm, values_m in HIST:
+                self.assertAlmostEqual(Fm, sum(values_m))
+            self.assertIs(HIST[-1][1], values)
+
+    def testCallbackWithKwargs(self):
+        """
+        values_m is passed to a callback with **kwargs but not to a callback without values_m
+        """
+        F = Quadratic()
+        solve = MinimizerLBFGS(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+        KEYS = []
+        solve.setCallback(lambda **kwargs: KEYS.append(set(kwargs)))
+        solve.run(np.zeros((5,)))
+        self.assertIn('values_m', KEYS[0])
+        CALLS = []
+        solve.setCallback(lambda iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed: CALLS.append(iterCount))
+        solve.run(np.zeros((5,)))
+        self.assertTrue(len(CALLS) > 1)
+
+    def testSetTolerance(self):
+        """
+        setTolerance changes only the tolerances given
+        """
+        solve = MinimizerLBFGS(Quadratic(), m_tol=1e-3, grad_tol=1e-5)
+        solve.setTolerance(m_tol=1e-6)
+        self.assertEqual(solve.getOptions()['grad_tol'], 1e-5)
+        solve.setTolerance(grad_tol=None)
+        self.assertEqual(solve.getOptions()['m_tol'], 1e-6)
+        self.assertIsNone(solve.getOptions()['grad_tol'])
+
+class Test_MinimizerNLCG(unittest.TestCase):
+    def run_test(self, test, **opts):
+        F = MinDist(**test)
+        solve = MinimizerNLCG(F, iterMax=100, **opts)
+        solve.run(np.zeros((F.dimension,)))
+        return solve.getResult(), F.m_true
+
+    def testTEST1(self):
+        m, m_true = self.run_test(Test_MinimizerBFGS.TEST1, m_tol=1e-7, grad_tol=None)
+        self.assertTrue(np.allclose(m, m_true))
+
+    def testTEST2(self):
+        m, m_true = self.run_test(Test_MinimizerBFGS.TEST2, m_tol=1e-7, grad_tol=None)
+        self.assertTrue(np.allclose(m, m_true))
+
+    def testTEST3(self):
+        m, m_true = self.run_test(Test_MinimizerBFGS.TEST3, m_tol=1e-7, grad_tol=None)
+        self.assertTrue(np.allclose(m, m_true))
+
+    def testQuadratic(self):
+        F = Quadratic()
+        solve = MinimizerNLCG(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+        solve.run(np.zeros((5,)))
+        self.assertTrue(np.allclose(solve.getResult(), F.m_true, rtol=1e-5))
+        values = solve.getResultValues()
+        self.assertEqual(len(values), 2)
+        self.assertAlmostEqual(solve.getResultValue(), sum(values))
 
 if __name__ == '__main__':
     run_tests(__name__, exit_on_failure=True)

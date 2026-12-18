@@ -1,0 +1,395 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Copyright (c) 2003-2026 by the esys.escript Group
+% https://github.com/LutzGross/esys-escript.github.io
+%
+% Primary Business: Queensland, Australia
+% Licensed under the Apache License, version 2.0
+% http://www.apache.org/licenses/LICENSE-2.0
+%
+% See CREDITS file for contributors and development history
+%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+%!TEX root = user.tex
+\chapter{Minimization}\label{CHAP:Minimizer}\index{minimizer}
+The module \module{esys.escript.minimizer} provides methods to find the
+minimum of a cost function $F(m)$, for instance in inversion, where $m$ are
+the model parameters and $F$ combines a data misfit and a regularization term.
+The cost function is defined by a \class{CostFunction} object which provides
+the value $F(m)$, its gradient and, optionally, an approximation of the
+inverse of its Hessian.
+Two minimizers are available:
+\begin{itemize}
+\item \class{MinimizerLBFGS}: the limited-memory
+Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) method\index{L-BFGS}, a
+quasi-Newton method which is the recommended choice, and
+\item \class{MinimizerNLCG}: the nonlinear conjugate gradient
+method\index{nonlinear conjugate gradient} (Polak-Ribi\`ere+ variant).
+\end{itemize}
+Both methods use a line search which finds a step length that fulfills the
+strong Wolfe conditions. See~\Refe{NocedalWright2006} for a detailed
+discussion of these methods.
+The example used in this chapter is \file{rosenbrock.py} in the
+\file{usersguide} directory of the examples.
+
+\section{Cost Functions}\label{SEC:Minimizer:CostFunction}
+\index{minimizer!cost function}\index{CostFunction}
+Near a solution approximation $m$ the cost function is approximated in
+direction $p$ as
+\begin{equation}\label{EQ:Minimizer:Taylor}
+F(m+p) \approx F(m) + \langle \nabla F(m), p \rangle + \frac{1}{2} \langle H p, p \rangle
+\end{equation}
+where $\nabla F$ is the gradient, $H$ is the Hessian and
+$\langle\cdot,\cdot\rangle$ is a dual product.
+The minimizers distinguish between the representation of the solution $m$
+(\emph{m-type}) and of the gradient (\emph{g-type}).
+The minimizers do not make any assumption on these types other than that
+m-type objects can be added and multiplied by a \var{float}, and the same
+applies to g-type objects.
+For a vector $m$ of \numpy values both types are typically \numpyNDA.
+If $m$ is a \Data object the gradient is typically represented by a pair of
+\Data objects $(Y, X)$ representing the functional
+$p \mapsto \int Y \cdot p + X : \nabla p \; dx$.
+
+A cost function is defined by a class derived from \class{CostFunction} which
+overwrites the following methods:
+\begin{description}
+\item[\member{getValue}(m, *args)] returns the value $F(m)$. The value can be
+a \var{float} or an iterable of terms which add up to the value, see
+Section~\ref{SEC:Minimizer:Values}. This method must be overwritten.
+\item[\member{getGradient}(m, *args)] returns the gradient $\nabla F(m)$ as a
+g-type object. This method must be overwritten.
+\item[\member{getDualProduct}(m, g)] returns the dual product
+$\langle g, m \rangle$ of an m-type object \var{m} and a g-type object \var{g}
+as a \var{float}. This method must be overwritten.
+\item[\member{getNorm}(m)] returns the norm of an m-type object \var{m}, for
+instance its maximum norm. It is used in the stopping criterion. This method
+must be overwritten.
+\item[\member{getArguments}(m)] returns a \var{tuple} of values which are
+shared by the calculation of the value, the gradient and the inverse Hessian
+approximation for the same \var{m}, for instance the solution of a forward
+problem. The tuple is passed as \var{*args} to the other methods. By default
+an empty tuple is returned.
+\item[\member{getInverseHessianApproximation}(r, m, *args, initializeHessian=True)]
+returns an approximation $p$ of the solution of $H p = r$ for a given g-type
+object \var{r} as an m-type object.
+The approximation is used as preconditioner and must be symmetric and
+positive definite.
+If building the approximation is expensive, it can be rebuilt only when
+\var{initializeHessian} is \True, which is the case in the first iteration
+step and after each restart of the minimizer.
+By default \var{r} is returned, which assumes that m-type and g-type are the
+same.
+\item[\member{getSqueezeFactor}(m, p)] returns an upper bound for the step
+length $\alpha>0$ such that $m+\alpha p$ is a valid argument, for instance to
+avoid an overflow when evaluating the cost function. By default \var{None} is
+returned, which means there is no bound.
+\end{description}
+The minimizers call these methods through methods which count the number of
+calls and have the suffix \member{AndCount}, for instance
+\member{getValueAndCount}. The counts are returned as a string by
+\member{getStatistics()} and can be reset with
+\member{resetStatistics()}.
+Calling the cost function object, \var{F(m)}, returns the value of $F(m)$ as
+a \var{float}.
+
+The Rosenbrock function
+\begin{equation}
+F(m) = \sum_{i=0}^{N-2} 100 \, (m_{i+1} - m_i^2)^2 + (1 - m_i)^2
+\end{equation}
+is a common test problem for minimization with minimum $m=(1, \ldots, 1)$.
+Using the \SCIPY functions \function{rosen}, \function{rosen_der} and
+\function{rosen_hess} for the value, the gradient and the Hessian the cost
+function is defined as follows:
+\begin{python}
+import numpy as np
+from scipy.optimize import rosen, rosen_der, rosen_hess
+from esys.escript.minimizer import MinimizerLBFGS, CostFunction
+
+class RosenFunc(CostFunction):
+    def __init__(self, N=4):
+        super().__init__()
+        self.N = N
+
+    def getDualProduct(self, m, g):
+        return np.dot(g, m)
+
+    def getValue(self, m, *args):
+        return rosen(m)
+
+    def getGradient(self, m, *args):
+        return rosen_der(m)
+
+    def getInverseHessianApproximation(self, r, m, *args, initializeHessian=False):
+        if initializeHessian:
+            self.invH = np.linalg.inv(rosen_hess(m))
+        return self.invH.dot(r)
+
+    def getNorm(self, m):
+        return np.linalg.norm(m, np.inf)
+\end{python}
+Here the Hessian is calculated and inverted only when the minimizer asks for
+the Hessian approximation to be initialized.
+
+\section{Running the Minimizer}\label{SEC:Minimizer:Run}
+The minimizer is created for a cost function and run from an initial
+guess \var{m0}:
+\begin{python}
+F = RosenFunc(N=20)
+solver = MinimizerLBFGS(F, m_tol=1e-7, iterMax=300)
+solver.run(np.zeros((F.N,)))
+m = solver.getResult()
+\end{python}
+\member{run} returns the solution, which is also returned by
+\member{getResult()}.
+The value of the cost function for the solution is returned by
+\member{getResultValue()}.
+The cost function can also be set with \member{setCostFunction(F)}.
+
+\subsection{Stopping Criteria}\index{minimizer!stopping criterion}
+The iteration terminates when the step from $m_{old}$ to $m$ is small
+relative to $m$,
+\begin{equation}\label{EQ:Minimizer:mtol}
+\|m - m_{old}\| \le m_{tol} \cdot \|m\| \; ,
+\end{equation}
+or when the value of the cost function changes little,
+\begin{equation}\label{EQ:Minimizer:gradtol}
+|F(m) - F(m_{old})| \le g_{tol} \cdot \max(|F(m)|, |F(m_{old})|) \; ,
+\end{equation}
+where $\|\cdot\|$ is the norm defined by \member{getNorm}.
+The tolerances $m_{tol}$ and $g_{tol}$ are set with the arguments
+\var{m_tol} and \var{grad_tol} of the constructor, with
+\member{setTolerance(m_tol, grad_tol)} or with
+\member{setOptions}.
+\member{setTolerance} changes only the tolerances which are given.
+Setting \var{grad_tol=None} switches the
+test~(\ref{EQ:Minimizer:gradtol}) off.
+The iteration also terminates when the search direction is so small that
+even the largest step of the line search does not change $m$ noticeably.
+Note that the tolerances should not be chosen too small: as $F$ is
+nearly quadratic near the minimum, a relative change of $m$ of size
+$\epsilon$ changes $F$ by a relative amount of order $\epsilon^2$, which is
+below the machine precision for $\epsilon$ below about $10^{-8}$.
+
+If the minimizer fails, an exception derived from \class{MinimizerException}
+is raised:
+\begin{description}
+\item[\class{MinimizerMaxIterReached}] if the maximum number of iteration
+steps is reached, and
+\item[\class{MinimizerIterationIncurableBreakDown}] if the iteration cannot
+make progress even after a restart, for instance because the inverse Hessian
+approximation is not positive definite.
+\end{description}
+\member{getResult()} then returns the last solution approximation.
+
+\subsection{Options}\index{minimizer!options}
+The options of a minimizer are set with \member{setOptions(key=value, ...)}
+and are returned as a dictionary by \member{getOptions()}:
+\begin{description}
+\item[\var{m_tol}] relative tolerance for the solution, see
+(\ref{EQ:Minimizer:mtol}). The default is $10^{-4}$.
+\item[\var{grad_tol}] relative tolerance for the change of the cost
+function value, see (\ref{EQ:Minimizer:gradtol}), or \var{None}. The default is
+$10^{-8}$.
+\item[\var{iterMax}] maximum number of iteration steps. The default is 300.
+It can also be set with \member{setIterMax}.
+\item[\var{truncation}] number of correction pairs kept by L-BFGS. The
+default is 30.
+\item[\var{restart}] number of iteration steps after which the iteration is
+restarted. A restart discards the L-BFGS history (or resets the conjugate
+gradient direction) and initializes the inverse Hessian approximation.
+The default is 60.
+\item[\var{relAlphaMin}] minimal step length relative to $\|m\|/\|p\|$ for
+search direction $p$. It should be chosen such that $F(m+\alpha p)$ can be
+distinguished from $F(m)$ for $\alpha$ larger than this. The default is
+$10^{-8}$.
+\item[\var{initialAlpha}] initial step length of the line search. For
+L-BFGS each line search starts with this value. As the search direction is
+scaled like a Newton step, the default value 1 is typically the right
+choice, but a different value may help if the inverse Hessian approximation
+is poor.
+\item[\var{scaleSearchDirection}] if \True, the L-BFGS search direction is
+rescaled using an estimate of the norm of the Hessian from the last step.
+The default is \True.
+\end{description}
+\class{MinimizerNLCG} uses the same options except \var{truncation} and
+\var{scaleSearchDirection}.
+
+The line search is returned by \member{getLineSearch()} and has its own
+options set with \member{setOptions}, for instance
+\begin{python}
+solver.getLineSearch().setOptions(c2=0.5, zoom_iterMax=40)
+\end{python}
+The most important options are the factors \var{c1} (default $10^{-4}$) and
+\var{c2} (default $0.9$, $0.4$ for \class{MinimizerNLCG}) of the strong
+Wolfe conditions, see Section~\ref{SEC:Minimizer:LineSearch}, the maximum
+step length \var{alphaMax} (default 5000), the maximum number of iteration
+steps \var{iterMax} (default 20) and of zoom steps \var{zoom_iterMax}
+(default 30), and the order \var{inter_order} (1, 2 or 3, default 3) of the
+interpolation used in zoom.
+
+\section{Cost Function Terms}\label{SEC:Minimizer:Values}
+\index{minimizer!cost function terms}
+In inversion the cost function is typically the sum of a data misfit and a
+regularization term, and their balance is of interest when the inversion
+is assessed.
+For this purpose \member{getValue} can return the terms instead of their
+sum, as any iterable object whose \function{sum} is the value of the cost
+function, for instance a \var{tuple}, a \var{list}, a \numpyNDA or an
+object of a class with an \member{__iter__} method.
+The minimizer uses the sum as value of $F$ and keeps the terms with it.
+A generator is converted into a \var{tuple}, as it can be iterated only
+once; the other objects are kept as they are.
+The following cost function returns the misfit and the regularization of a
+Tikhonov regularized least squares problem:
+\begin{python}
+class Tikhonov(CostFunction):
+    def __init__(self, A, d, mu):
+        super().__init__()
+        self.A, self.d, self.mu = A, d, mu
+
+    def getValue(self, m, *args):
+        misfit = 0.5 * np.sum((self.A @ m - self.d) ** 2)
+        regularization = 0.5 * self.mu * np.sum(m ** 2)
+        return misfit, regularization
+
+    def getGradient(self, m, *args):
+        return self.A.T @ (self.A @ m - self.d) + self.mu * m
+
+    def getDualProduct(self, m, g):
+        return np.dot(m, g)
+
+    def getNorm(self, m):
+        return np.linalg.norm(m)
+\end{python}
+After the minimization the method \member{getResultValues()} returns the
+terms for the solution and \member{getResultValue()} returns their sum:
+\begin{python}
+solver = MinimizerLBFGS(Tikhonov(A, d, mu=0.1), m_tol=1e-6)
+solver.run(np.zeros((A.shape[1],)))
+misfit, regularization = solver.getResultValues()
+print("F =", solver.getResultValue(), "misfit =", misfit,
+      "regularization =", regularization)
+\end{python}
+The terms in each iteration step are available in the callback function as
+argument \var{values_m}, see Section~\ref{SEC:Minimizer:Callback}.
+The function \function{getTotalCostFunctionValue(values)} from
+\module{esys.escript.costfunctions} returns the sum of the terms as a
+\var{float} and also accepts a \var{float}.
+
+\section{Callback Function}\label{SEC:Minimizer:Callback}
+\index{minimizer!callback}
+A function set with \member{setCallback} is called after the initialization
+and after each iteration step with the keyword arguments
+\begin{description}
+\item[\var{iterCount}] the iteration count, 0 after the initialization,
+\item[\var{m}] the current solution approximation,
+\item[\var{dm}] the last update of the solution, \var{None} for
+\var{iterCount=0},
+\item[\var{norm_m}] the norm of \var{m},
+\item[\var{Fm}] the value of the cost function for \var{m} as \var{float},
+\item[\var{values_m}] the value of the cost function for \var{m} as returned
+by \member{getValue}, see Section~\ref{SEC:Minimizer:Values},
+\item[\var{grad_Fm}] the gradient of the cost function for \var{m},
+\item[\var{args_m}] the arguments for \var{m}, see \member{getArguments}, and
+\item[\var{failed}] a flag which is set if the step failed.
+\end{description}
+The argument \var{values_m} is passed only if the callback function has a
+parameter \var{values_m} or accepts arbitrary keyword arguments
+(\var{**kwargs}).
+The example \file{rosenbrock.py} uses a callback function to record the
+cost function value in each iteration step, which is then plotted:
+\begin{python}
+TABLE = []
+def myCallback(iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed):
+    if not failed:
+        TABLE.append([iterCount, Fm])
+
+solver.setCallback(myCallback)
+\end{python}
+The misfit and regularization of the \class{Tikhonov} cost function of the
+previous section are recorded by
+\begin{python}
+HISTORY = []
+def recordTerms(iterCount, values_m, **kwargs):
+    misfit, regularization = values_m
+    HISTORY.append([iterCount, misfit, regularization])
+
+solver.setCallback(recordTerms)
+\end{python}
+
+\section{Algorithms}\label{SEC:Minimizer:Algorithms}
+\subsection{Line Search}\label{SEC:Minimizer:LineSearch}
+\index{minimizer!line search}\index{line search}\index{Wolfe conditions}
+In each iteration step a search direction $p$ is calculated and the line
+search finds a step length $\alpha>0$ for the function
+$\phi(\alpha) = F(m+\alpha p)$ which fulfills the strong Wolfe conditions
+\begin{align}
+\phi(\alpha) & \le \phi(0) + c_1 \, \alpha \, \phi'(0) \; , \label{EQ:Minimizer:W1}\\
+|\phi'(\alpha)| & \le c_2 \, |\phi'(0)| \label{EQ:Minimizer:W2}
+\end{align}
+with $0<c_1<c_2<1$.
+Condition~(\ref{EQ:Minimizer:W1}) requires a sufficient decrease of $F$ and
+condition~(\ref{EQ:Minimizer:W2}) excludes steps which are too short.
+The line search increases $\alpha$ by the factor \var{overStepFactor}
+(default 2) until an interval containing a suitable step length is found.
+This interval is then reduced by a zoom procedure using cubic, quadratic or
+linear interpolation, see~\Refe{NocedalWright2006}, Algorithms~3.5 and 3.6.
+If zoom fails to find a step length with both conditions but has found
+one with the sufficient decrease condition~(\ref{EQ:Minimizer:W1}), that step
+length is used.
+The step $m+\alpha p$ is then accepted and the iteration continues.
+
+\subsection{L-BFGS}\index{L-BFGS}
+\class{MinimizerLBFGS} implements the L-BFGS method,
+see~\Refe{NocedalWright2006}, Chapter~7.
+The search direction is $p=-H_k \nabla F(m)$ where the inverse Hessian
+approximation $H_k$ is built from the inverse Hessian approximation
+provided by the cost function and the last \var{truncation} pairs of
+solution and gradient updates $(\Delta m, \Delta g)$ using the two-loop
+recursion.
+An update pair is used only if it fulfills the curvature condition
+$\langle \Delta m, \Delta g\rangle > 0$, which keeps $H_k$ positive definite;
+otherwise the step is kept and the iteration is restarted.
+The iteration is also restarted after \var{restart} steps and when the line
+search fails. If the line search fails again directly after a restart, the
+minimizer raises \class{MinimizerIterationIncurableBreakDown}.
+
+\subsection{Nonlinear Conjugate Gradient}\index{nonlinear conjugate gradient}
+\class{MinimizerNLCG} implements the preconditioned nonlinear conjugate
+gradient method with the Polak-Ribi\`ere+ formula,
+see~\Refe{NocedalWright2006}, Chapter~5.
+Let $g_k=\nabla F(m_k)$ be the gradient and $s_k$ the preconditioned
+gradient, which is the result of the method
+\member{getInverseHessianApproximation} of the cost function for $g_k$.
+The search direction is updated as
+\begin{equation}
+p_{k} = -s_{k} + \beta_k \, p_{k-1} \mbox{ with }
+\beta_k = \max\left(\frac{\langle s_k, g_k - g_{k-1}\rangle}{\langle s_{k-1}, g_{k-1}\rangle}, 0\right) \; .
+\end{equation}
+The search direction is reset to $-s_k$ if $p_k$ is not a descent direction,
+after \var{restart} steps, where the preconditioner is also initialized, and
+after a failed line search.
+The line search uses $c_2=0.4$, as $c_2<\frac{1}{2}$ is required for the
+conjugate gradient method.
+The preconditioner must be positive definite at all points where it is
+initialized. Otherwise the search direction is not a descent direction, and
+when this happens again after a restart the minimization fails with
+\class{MinimizerIterationIncurableBreakDown}.
+In general \class{MinimizerLBFGS} needs fewer iteration steps; the conjugate
+gradient method needs less memory.
+
+\section{Logging}\index{minimizer!logging}
+The minimizers report their progress through the \PYTHON \module{logging}
+module. By default the minimizer uses a logger named after its class, for
+instance \var{esys.minimizer.MinimizerLBFGS}, and the child loggers
+\var{linesearch} and \var{linesearch.zoom} of this logger.
+The minimizers do not set a logging level; messages are shown only when
+logging is configured, for instance
+\begin{python}
+import logging
+logging.basicConfig(level=logging.INFO)
+\end{python}
+A different logger can be passed to the constructor with the argument
+\var{logger}. After the minimization \member{logSummary()} writes the call
+statistics of the cost function to the logger.
