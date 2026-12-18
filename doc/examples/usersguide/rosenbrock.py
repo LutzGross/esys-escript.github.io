@@ -81,8 +81,8 @@ class RosenFunc(CostFunction):
         """
         returns a vectore of an approximation of the Hessian inverse at m for vector r.
         """
-        # here the Hessian is updated when at the first iteration step and when
-        # the BFGS is restarted.
+        # here the Hessian is updated in the first iteration step and when
+        # the BFGS is restarted after a breakdown.
         if initializeHessian:
             self.invH = np.linalg.inv(rosen_hess(m))
         return self.invH.dot(r)

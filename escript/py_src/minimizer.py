@@ -28,7 +28,7 @@ import numpy as np
 from .costfunctions import *
 from .costfunctions import getTotalCostFunctionValue
 import inspect
-import logging, sys
+import logging, sys, warnings
 EPSILON = sys.float_info.epsilon
 
 # The minimizers log to 'esys.minimizer' and its children. A library should not set
@@ -815,7 +815,6 @@ class AbstractMinimizer(object):
     _grad_tol = 1e-8
     _iterMax = 300
     _truncation = 30
-    _restart = 60
     _relAlphaMin = 1.e-8
     _scaleSearchDirection = True
     _initialAlpha = 1.
@@ -910,7 +909,7 @@ class AbstractMinimizer(object):
         rtype: dictionary
         """
         return {'m_tol': self._m_tol, 'grad_tol': self._grad_tol, 'iterMax': self._iterMax, 'truncation': self._truncation,
-                'restart': self._restart, 'relAlphaMin': self._relAlphaMin,
+                'relAlphaMin': self._relAlphaMin,
                 'scaleSearchDirection': self._scaleSearchDirection, 'initialAlpha': self._initialAlpha,
                 'line_search': self.getLineSearch().getOptions()}
 
@@ -931,9 +930,8 @@ class AbstractMinimizer(object):
         :key truncation: sets the number of previous LBFGS iterations to keep
         :type truncation: `int`
         :default truncation: 30
-        :key restart: restart after this many iteration steps.
-        :type restart: `int`
-        :default restart: 60
+        :key restart: deprecated and ignored. The minimizers restart only after a
+                      breakdown, for instance when the line search fails.
         :key iterMax: maximium number of iterations.
         :type iterMax: `int`
         :default iterMax: 300
@@ -970,7 +968,9 @@ class AbstractMinimizer(object):
             elif o == 'historySize' or o == 'truncation':
                 self._truncation = max(1, int(opts[o]))
             elif o == 'restart':
-                self._restart = max(int(opts[o]), 1)
+                warnings.warn("Minimizer option 'restart' is deprecated and ignored: "
+                              "the minimizers restart only after a breakdown.",
+                              DeprecationWarning, stacklevel=2)
             elif o == 'relAlphaMin':
                 self._relAlphaMin = max(float(opts[o]), EPSILON)
             elif o == 'initialAlpha':
@@ -1167,7 +1167,6 @@ class MinimizerLBFGS(AbstractMinimizer):
         assert self._iterMax > 1
         assert self._relAlphaMin > 0.
         assert self._truncation > 0
-        assert self._restart > 0
         F = self.getCostFunction()
         # start the iteration:
         iterCount = 0
@@ -1183,12 +1182,13 @@ class MinimizerLBFGS(AbstractMinimizer):
         converged = False
         iterCount_last_break_down = -1
         while not converged and not non_curable_break_down and iterCount < self._iterMax:
-            k = 0
+            # (re)start of the iteration: the history is empty and the inverse
+            # Hessian approximation is initialized.
             break_down = False
             s_and_y = []
             self.__initializeHessian = True
 
-            while not converged and not break_down and k < self._restart and iterCount < self._iterMax:
+            while not converged and not break_down and iterCount < self._iterMax:
                 self.logger.info("********** iteration %3d **********" % iterCount)
                 self.logger.info("\tF(m) = %g" % Fm)
                 # determine search direction
@@ -1241,7 +1241,6 @@ class MinimizerLBFGS(AbstractMinimizer):
                 values_m = values_m_new
                 args_m = args_m_new
                 norm_m = norm_m_new
-                k += 1
                 iterCount += 1
                 self._setResult(m, Fm, values_m)
                 if not converged:
@@ -1275,8 +1274,6 @@ class MinimizerLBFGS(AbstractMinimizer):
                 else:
                     iterCount_last_break_down = iterCount
                     self.logger.debug("Break down detected in step %d. Iteration is restarted." % iterCount)
-            elif not converged and not k < self._restart:
-                self.logger.debug("Iteration is restarted after %d steps." % iterCount)
 
         if converged:
             self.logger.info("Success after %d iterations!" % iterCount)
@@ -1331,13 +1328,12 @@ class MinimizerNLCG(AbstractMinimizer):
     Minimizer that uses the preconditioned nonlinear conjugate gradient method
     (Polak-Ribiere+ variant). The inverse Hessian approximation of the cost
     function (``getInverseHessianApproximation``) is used as preconditioner.
-    The preconditioner is initialized at the start and after every restart.
+    The preconditioner is initialized at the start and after a line search failure.
 
-    The options ``m_tol``, ``grad_tol``, ``iterMax``, ``restart``, ``relAlphaMin``
-    and ``initialAlpha`` are used; ``truncation`` and ``scaleSearchDirection`` are
+    The options ``m_tol``, ``grad_tol``, ``iterMax``, ``relAlphaMin`` and
+    ``initialAlpha`` are used; ``truncation`` and ``scaleSearchDirection`` are
     ignored. The search direction is reset to the preconditioned steepest descent
-    direction after ``restart`` steps, if it is not a descent direction, and after
-    a line search failure.
+    direction if it is not a descent direction and after a line search failure.
     See Chapter 5 of 'Numerical Optimization' by J. Nocedal for an explanation.
     """
     _c2 = 0.4
@@ -1364,7 +1360,6 @@ class MinimizerNLCG(AbstractMinimizer):
             assert self._grad_tol > 0.
         assert self._iterMax > 1
         assert self._relAlphaMin > 0.
-        assert self._restart > 0
         F = self.getCostFunction()
         iterCount = 0
         alpha = self._initialAlpha
@@ -1378,7 +1373,6 @@ class MinimizerNLCG(AbstractMinimizer):
         s = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=True)
         delta = F.getDualProductAndCount(s, grad_Fm)
         p = -s
-        k = 0
         converged = False
         iterCount_last_break_down = -1
         while not converged and iterCount < self._iterMax:
@@ -1402,7 +1396,6 @@ class MinimizerNLCG(AbstractMinimizer):
                 s = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=True)
                 delta = F.getDualProductAndCount(s, grad_Fm)
                 p = -s
-                k = 0
                 alpha = self._initialAlpha
                 continue
             alpha = phi_new.alpha
@@ -1429,14 +1422,12 @@ class MinimizerNLCG(AbstractMinimizer):
             values_m = values_m_new
             args_m = args_m_new
             norm_m = norm_m_new
-            k += 1
             iterCount += 1
             self._setResult(m, Fm, values_m)
             if not converged:
-                restart = not k < self._restart
-                s_new = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=restart)
+                s_new = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=False)
                 delta_new = F.getDualProductAndCount(s_new, grad_Fm)
-                if restart or not delta > 0:
+                if not delta > 0:
                     beta = 0.
                 else:
                     # Polak-Ribiere+: beta = max(<s_new, g_new - g_old> / <s_old, g_old>, 0)
@@ -1448,8 +1439,6 @@ class MinimizerNLCG(AbstractMinimizer):
                     p = -s_new
                     dphi_new = -delta_new
                     beta = 0.
-                if beta == 0.:
-                    k = 0
                 s, delta = s_new, delta_new
                 self.logger.debug("beta = %g" % beta)
                 # initial step for next line search from the change of phi'(0):

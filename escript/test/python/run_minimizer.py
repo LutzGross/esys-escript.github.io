@@ -207,7 +207,6 @@ class Test_MinimizerBFGS(unittest.TestCase):
         'grad_tol' : 2,
         'iterMax' : 3,
         'truncation' : 4,
-        'restart' : 5,
         'relAlphaMin' : 6,
         'scaleSearchDirection' : 7,
         'initialAlpha' : 8}
@@ -250,13 +249,14 @@ class Test_MinimizerBFGS(unittest.TestCase):
 
     def testRESTART(self):
         """
-        Verify that a small restart interval still converges to the correct
-        solution.  With restart=3 the L-BFGS history is flushed every 3 steps,
-        exercising the scheduled-restart path.
+        The option restart is deprecated: it is ignored with a warning and the
+        minimizer still converges to the correct solution.
         """
         F = MinDist(**self.TEST3)
         solve = MinimizerLBFGS(F, m_tol=1e-7, grad_tol=None, iterMax=200)
-        solve.setOptions(restart=3)
+        with self.assertWarns(DeprecationWarning):
+            solve.setOptions(restart=3)
+        self.assertNotIn('restart', solve.getOptions())
         m0 = np.zeros((F.dimension,))
         solve.run(m0)
         m = solve.getResult()

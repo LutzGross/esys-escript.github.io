@@ -77,7 +77,8 @@ The approximation is used as preconditioner and must be symmetric and
 positive definite.
 If building the approximation is expensive, it can be rebuilt only when
 \var{initializeHessian} is \True, which is the case in the first iteration
-step and after each restart of the minimizer.
+step and when the minimizer is restarted after a breakdown, see
+Section~\ref{SEC:Minimizer:Algorithms}.
 By default \var{r} is returned, which assumes that m-type and g-type are the
 same.
 \item[\member{getSqueezeFactor}(m, p)] returns an upper bound for the step
@@ -198,10 +199,6 @@ $10^{-8}$.
 It can also be set with \member{setIterMax}.
 \item[\var{truncation}] number of correction pairs kept by L-BFGS. The
 default is 30.
-\item[\var{restart}] number of iteration steps after which the iteration is
-restarted. A restart discards the L-BFGS history (or resets the conjugate
-gradient direction) and initializes the inverse Hessian approximation.
-The default is 60.
 \item[\var{relAlphaMin}] minimal step length relative to $\|m\|/\|p\|$ for
 search direction $p$. It should be chosen such that $F(m+\alpha p)$ can be
 distinguished from $F(m)$ for $\alpha$ larger than this. The default is
@@ -384,9 +381,13 @@ recursion.
 An update pair is used only if it fulfills the curvature condition
 $\langle \Delta m, \Delta g\rangle > 0$, which keeps $H_k$ positive definite;
 otherwise the step is kept and the iteration is restarted.
-The iteration is also restarted after \var{restart} steps and when the line
-search fails. If the line search fails again directly after a restart, the
-minimizer raises \class{MinimizerIterationIncurableBreakDown}.
+The iteration is also restarted when the line search fails.
+A restart discards the L-BFGS history and initializes the inverse Hessian
+approximation of the cost function.
+If the line search fails again directly after a restart, the minimizer raises
+\class{MinimizerIterationIncurableBreakDown}.
+There are no scheduled restarts: the option \var{restart} of earlier
+versions is ignored.
 
 \subsection{Nonlinear Conjugate Gradient}\index{nonlinear conjugate gradient}
 \class{MinimizerNLCG} implements the preconditioned nonlinear conjugate
@@ -400,9 +401,8 @@ The search direction is updated as
 p_{k} = -s_{k} + \beta_k \, p_{k-1} \mbox{ with }
 \beta_k = \max\left(\frac{\langle s_k, g_k - g_{k-1}\rangle}{\langle s_{k-1}, g_{k-1}\rangle}, 0\right) \; .
 \end{equation}
-The search direction is reset to $-s_k$ if $p_k$ is not a descent direction,
-after \var{restart} steps, where the preconditioner is also initialized, and
-after a failed line search.
+The search direction is reset to $-s_k$ if $p_k$ is not a descent direction
+and after a failed line search, where the preconditioner is also initialized.
 The line search uses $c_2=0.4$, as $c_2<\frac{1}{2}$ is required for the
 conjugate gradient method.
 The preconditioner must be positive definite at all points where it is
