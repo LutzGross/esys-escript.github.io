@@ -30,7 +30,9 @@ Both methods use a line search which finds a step length that fulfills the
 strong Wolfe conditions. See~\Refe{NocedalWright2006} for a detailed
 discussion of these methods.
 The example used in this chapter is \file{rosenbrock.py} in the
-\file{usersguide} directory of the examples.
+\file{usersguide} directory of the examples. It minimizes the same cost
+function with both minimizers and plots the convergence history of each
+into \file{rosenhistory_lbfgs.png} and \file{rosenhistory_nlcg.png}.
 
 \section{Cost Functions}\label{SEC:Minimizer:CostFunction}
 \index{minimizer!cost function}\index{CostFunction}
@@ -454,7 +456,10 @@ therefore initialized every 10 steps by default (option
 Set the option to \var{None} if the preconditioner does not depend on $m$
 or is expensive to build.
 In general \class{MinimizerLBFGS} needs fewer cost function evaluations; the
-conjugate gradient method needs less memory.
+conjugate gradient method needs less memory. For the Rosenbrock example with
+default options \class{MinimizerLBFGS} needs 127 iteration steps and 231
+cost function evaluations, \class{MinimizerNLCG} 125 steps and 415
+evaluations.
 
 \section{Logging}\index{minimizer!logging}
 The minimizers report their progress through the \PYTHON \module{logging}

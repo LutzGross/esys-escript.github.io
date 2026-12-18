@@ -29,10 +29,14 @@ sum_i 100 * (m[i+1] - m[i]**2)**2 and the 'distance' term sum_i (1 - m[i])**2.
 The minimizer uses their sum as the value of F and makes the terms available
 in the callback function and after the minimization.
 
+The function is minimized with the L-BFGS method (MinimizerLBFGS) and the
+nonlinear conjugate gradient method (MinimizerNLCG). The convergence history
+of each is plotted into rosenhistory_lbfgs.png and rosenhistory_nlcg.png.
+
 """
 
 
-from esys.escript.minimizer import MinimizerLBFGS, CostFunction
+from esys.escript.minimizer import MinimizerLBFGS, MinimizerNLCG, CostFunction
 import numpy as np
 from scipy.optimize import rosen_der, rosen_hess
 import logging
@@ -85,8 +89,9 @@ class RosenFunc(CostFunction):
         away from the minimum, so it is made PD by replacing its eigenvalues by their
         absolute values (and very small ones by minEigenvalue).
         """
-        # here the Hessian is updated in the first iteration step and when
-        # the BFGS is restarted after a breakdown.
+        # here the Hessian is updated in the first iteration step, after a breakdown
+        # and in the intervals set by the option initializeHessianInterval
+        # (by default never for MinimizerLBFGS and every 10 steps for MinimizerNLCG).
         if initializeHessian:
             minEigenvalue = 1e-8
             eigenvalues, V = np.linalg.eigh(rosen_hess(m))
@@ -99,42 +104,54 @@ class RosenFunc(CostFunction):
         """
         return np.linalg.norm(m, np.inf)
 
-# ... callback function is used to collect the table of iteration count vs. value of the cost function
-# and its terms. The terms are passed as argument values_m as returned by getValue:
-TABLE = []
-def myCallback(iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed, values_m):
-    if not failed:
-        valley, distance = values_m
-        TABLE.append( [ iterCount, Fm, valley, distance ] )
+import matplotlib.pyplot as plt
 
 #
 # Create an instance of the cost function
 #
 F = RosenFunc(N=20)
-
-#... Create an instance of the solver
-#
-solve = MinimizerLBFGS(F, iterMax=300, logger=mylogger)
-solve.setTolerance(m_tol=1e-7)
-solve.setCallback(myCallback)
-#... run the solver:
 m0 = np.zeros((F.N,))
-solve.run(m0)
-m = solve.getResult()
-print("m = ", m)
-print("close to true solution? ", np.allclose(m, np.ones( (F.N, )) ) )
-# the terms of the cost function for the solution and their sum:
-valley, distance = solve.getResultValues()
-print("F(m) = %g (valley term = %g, distance term = %g)" % (solve.getResultValue(), valley, distance))
 
-# plotting the convergency history of the cost function and its terms:
+SUMMARY = []
+for name, Minimizer in [('LBFGS', MinimizerLBFGS), ('NLCG', MinimizerNLCG)]:
+    print("===== %s =====" % name)
+    # ... callback function is used to collect the table of iteration count vs. value of the
+    # cost function and its terms. The terms are passed as argument values_m as returned by getValue:
+    TABLE = []
+    def myCallback(iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed, values_m):
+        if not failed:
+            valley, distance = values_m
+            TABLE.append( [ iterCount, Fm, valley, distance ] )
+    #
+    #... Create an instance of the solver (with default options):
+    #
+    F.resetStatistics()
+    solve = Minimizer(F, iterMax=300, logger=mylogger)
+    solve.setTolerance(m_tol=1e-7)
+    solve.setCallback(myCallback)
+    #... run the solver:
+    solve.run(m0)
+    m = solve.getResult()
+    print("m = ", m)
+    print("close to true solution? ", np.allclose(m, np.ones( (F.N, )) ) )
+    # the terms of the cost function for the solution and their sum:
+    valley, distance = solve.getResultValues()
+    print("F(m) = %g (valley term = %g, distance term = %g)" % (solve.getResultValue(), valley, distance))
+    SUMMARY.append([name, TABLE[-1][0], F.Value_calls, solve.getResultValue()])
 
-import matplotlib.pyplot as plt
-plt.plot([t[0] for t in TABLE], [t[1] for t in TABLE], '-', label='F(m)')
-plt.plot([t[0] for t in TABLE], [t[2] for t in TABLE], '--', label='valley term')
-plt.plot([t[0] for t in TABLE], [t[3] for t in TABLE], ':', label='distance term')
-plt.ylabel('cost function')
-plt.xlabel('iteration count')
-plt.yscale('log')
-plt.legend()
-plt.savefig("rosenhistory.png")
+    # plotting the convergency history of the cost function and its terms:
+    plt.figure()
+    plt.plot([t[0] for t in TABLE], [t[1] for t in TABLE], '-', label='F(m)')
+    plt.plot([t[0] for t in TABLE], [t[2] for t in TABLE], '--', label='valley term')
+    plt.plot([t[0] for t in TABLE], [t[3] for t in TABLE], ':', label='distance term')
+    plt.title(Minimizer.__name__)
+    plt.ylabel('cost function')
+    plt.xlabel('iteration count')
+    plt.yscale('log')
+    plt.legend()
+    plt.savefig("rosenhistory_%s.png" % name.lower())
+    plt.close()
+
+print("===== Summary =====")
+for name, steps, evaluations, value in SUMMARY:
+    print("%-6s: %4d iteration steps, %4d cost function evaluations, F(m) = %g" % (name, steps, evaluations, value))
