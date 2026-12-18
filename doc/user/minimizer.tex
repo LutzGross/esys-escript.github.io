@@ -130,6 +130,9 @@ class RosenFunc(CostFunction):
 \end{python}
 Here the Hessian is calculated and inverted only when the minimizer asks for
 the Hessian approximation to be initialized.
+The example \file{rosenbrock.py} returns the value of the cost function as
+two terms instead of using \function{rosen}, see
+Section~\ref{SEC:Minimizer:Values}.
 
 \section{Running the Minimizer}\label{SEC:Minimizer:Run}
 The minimizer is created for a cost function and run from an initial
@@ -273,6 +276,34 @@ print("F =", solver.getResultValue(), "misfit =", misfit,
 \end{python}
 The terms in each iteration step are available in the callback function as
 argument \var{values_m}, see Section~\ref{SEC:Minimizer:Callback}.
+
+The example \file{rosenbrock.py} splits the Rosenbrock function into the
+\emph{valley} term $\sum_i 100 \, (m_{i+1} - m_i^2)^2$, which measures the
+distance from the curved valley of the function, and the \emph{distance} term
+$\sum_i (1 - m_i)^2$, which measures the distance from the minimum:
+\begin{python}
+    def getValue(self, m, *args):
+        valley = np.sum(100. * (m[1:] - m[:-1] ** 2) ** 2)
+        distance = np.sum((1. - m[:-1]) ** 2)
+        return valley, distance
+\end{python}
+and prints the terms for the solution:
+\begin{python}
+valley, distance = solve.getResultValues()
+print("F(m) = %g (valley term = %g, distance term = %g)" %
+      (solve.getResultValue(), valley, distance))
+\end{python}
+Figure~\ref{FIG:Minimizer:Rosenbrock} shows the cost function and its terms
+in each iteration step. The valley term stays small: the minimizer first
+moves into the valley and then follows it towards the minimum, which reduces
+the distance term. Only near the minimum both terms decrease rapidly.
+\begin{figure}
+\centerline{\includegraphics[width=0.7\textwidth]{rosenhistory}}
+\caption{Cost function and its terms over the iteration steps when
+minimizing the Rosenbrock function for $N=20$ with \class{MinimizerLBFGS}.}
+\label{FIG:Minimizer:Rosenbrock}
+\end{figure}
+
 The function \function{getTotalCostFunctionValue(values)} from
 \module{esys.escript.costfunctions} returns the sum of the terms as a
 \var{float} and also accepts a \var{float}.
@@ -298,14 +329,16 @@ The argument \var{values_m} is passed only if the callback function has a
 parameter \var{values_m} or accepts arbitrary keyword arguments
 (\var{**kwargs}).
 The example \file{rosenbrock.py} uses a callback function to record the
-cost function value in each iteration step, which is then plotted:
+cost function value and its terms in each iteration step, which are then
+plotted, see Figure~\ref{FIG:Minimizer:Rosenbrock}:
 \begin{python}
 TABLE = []
-def myCallback(iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed):
+def myCallback(iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed, values_m):
     if not failed:
-        TABLE.append([iterCount, Fm])
+        valley, distance = values_m
+        TABLE.append([iterCount, Fm, valley, distance])
 
-solver.setCallback(myCallback)
+solve.setCallback(myCallback)
 \end{python}
 The misfit and regularization of the \class{Tikhonov} cost function of the
 previous section are recorded by
