@@ -233,12 +233,13 @@ The default is \True.
 approximation of the cost function is initialized (that is
 \member{getInverseHessianApproximation} is called with
 \var{initializeHessian=True}) after $n$ iteration steps since its last
-initialization. With the default \var{None} it is initialized only in the
+initialization. With \var{None} it is initialized only in the
 first iteration step and after a breakdown.
 This is useful if the approximation depends on $m$, as it is the case for the
-Rosenbrock example, and is expensive to build: for \class{MinimizerLBFGS}
-the example needs 231 cost function evaluations with the default and 154
-with $n=10$.
+Rosenbrock example: for \class{MinimizerLBFGS} the example needs 231 cost
+function evaluations with \var{None} and 154 with $n=10$.
+The default is \var{None} for \class{MinimizerLBFGS} and 10 for
+\class{MinimizerNLCG}, see Section~\ref{SEC:Minimizer:NLCG}.
 \end{description}
 \class{MinimizerNLCG} uses the same options except \var{truncation} and
 \var{scaleSearchDirection}.
@@ -420,7 +421,7 @@ If the option \var{initializeHessianInterval} is set, the inverse Hessian
 approximation of the cost function is initialized in these intervals while
 the L-BFGS history is kept.
 
-\subsection{Nonlinear Conjugate Gradient}\index{nonlinear conjugate gradient}
+\subsection{Nonlinear Conjugate Gradient}\label{SEC:Minimizer:NLCG}\index{nonlinear conjugate gradient}
 \class{MinimizerNLCG} implements the preconditioned nonlinear conjugate
 gradient method with the Polak-Ribi\`ere+ formula,
 see~\Refe{NocedalWright2006}, Chapter~5.
@@ -443,8 +444,17 @@ The preconditioner must be positive definite at all points where it is
 initialized. Otherwise the search direction is not a descent direction, and
 when this happens again after a restart, the exception
 \class{MinimizerIterationIncurableBreakDown} is raised.
-In general \class{MinimizerLBFGS} needs fewer iteration steps; the conjugate
-gradient method needs less memory.
+Unlike L-BFGS, which corrects the inverse Hessian approximation with its
+history, the conjugate gradient method relies on the preconditioner alone.
+With a preconditioner which is not updated it can converge very slowly: for
+the Rosenbrock example with the preconditioner built at the initial guess
+$m=0$ it needs more than 1500 iteration steps. The preconditioner is
+therefore initialized every 10 steps by default (option
+\var{initializeHessianInterval}), and the example then needs 125 steps.
+Set the option to \var{None} if the preconditioner does not depend on $m$
+or is expensive to build.
+In general \class{MinimizerLBFGS} needs fewer cost function evaluations; the
+conjugate gradient method needs less memory.
 
 \section{Logging}\index{minimizer!logging}
 The minimizers report their progress through the \PYTHON \module{logging}

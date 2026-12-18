@@ -987,7 +987,7 @@ class AbstractMinimizer(object):
             the L-BFGS history is kept; the nonlinear conjugate gradient method resets its search
             direction to the preconditioned steepest descent direction.
         :type initializeHessianInterval: positive ``int`` or ``None``
-        :default initializeHessianInterval: None
+        :default initializeHessianInterval: None (10 for `MinimizerNLCG`)
 
         Example of usage::
 
@@ -1404,8 +1404,11 @@ class MinimizerNLCG(AbstractMinimizer):
     Minimizer that uses the preconditioned nonlinear conjugate gradient method
     (Polak-Ribiere+ variant). The inverse Hessian approximation of the cost
     function (``getInverseHessianApproximation``) is used as preconditioner.
-    The preconditioner is initialized at the start, after a line search failure and,
-    if the option ``initializeHessianInterval`` is set, in these intervals.
+    The preconditioner is initialized at the start, after a line search failure and
+    in the intervals set by the option ``initializeHessianInterval``. Unlike for
+    `MinimizerLBFGS` its default is 10: with a preconditioner that is not updated
+    the method can converge very slowly. Set it to ``None`` to initialize the
+    preconditioner only at the start and after a breakdown.
 
     The options ``m_tol``, ``grad_tol``, ``iterMax``, ``relAlphaMin``,
     ``initialAlpha`` and ``initializeHessianInterval`` are used; ``truncation``
@@ -1415,6 +1418,7 @@ class MinimizerNLCG(AbstractMinimizer):
     See Chapter 5 of 'Numerical Optimization' by J. Nocedal for an explanation.
     """
     _c2 = 0.4
+    _initializeHessianInterval = 10
 
     def __init__(self, F=None, m_tol=1e-4, grad_tol=1e-8, iterMax=300, logger=None):
         """

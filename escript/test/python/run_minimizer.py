@@ -216,6 +216,8 @@ class CommonMinimizerTests(object):
         def testBreakDownRestart(self):
             F = QuadraticBadPreconditioner(alwaysBad=False)
             solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+            # count only the initializations at the start and after the breakdown:
+            solve.setOptions(initializeHessianInterval=None)
             solve.run(np.zeros((5,)))
             self.assertEqual(F.numInitializations, 2)
             self.assertTrue(np.allclose(solve.getResult(), F.m_true, rtol=1e-5))
@@ -273,6 +275,7 @@ class CommonMinimizerTests(object):
         def testIncurableBreakDown(self):
             F = QuadraticBadPreconditioner(alwaysBad=True)
             solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+            solve.setOptions(initializeHessianInterval=None)
             self.assertRaises(MinimizerIterationIncurableBreakDown, solve.run, np.zeros((5,)))
             self.assertEqual(F.numInitializations, 2)
 
@@ -469,6 +472,13 @@ class Test_MinimizerBFGS(CommonMinimizerTests, unittest.TestCase):
 
 class Test_MinimizerNLCG(CommonMinimizerTests, unittest.TestCase):
     MINIMIZER = MinimizerNLCG
+
+    def testDefaultInitializeHessianInterval(self):
+        """
+        unlike MinimizerLBFGS, MinimizerNLCG initializes the preconditioner every 10 steps by default
+        """
+        self.assertEqual(MinimizerNLCG().getOptions()['initializeHessianInterval'], 10)
+        self.assertIsNone(MinimizerLBFGS().getOptions()['initializeHessianInterval'])
 
     def run_test(self, test, **opts):
         F = MinDist(**test)
