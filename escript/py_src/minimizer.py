@@ -823,6 +823,7 @@ class AbstractMinimizer(object):
     _relAlphaMin = 1.e-8
     _scaleSearchDirection = True
     _initialAlpha = 1.
+    _initializeHessianInterval = None
 
     def __init__(self, F=None, m_tol=1e-4, grad_tol=1e-8, iterMax=300, logger=None):
         """
@@ -916,6 +917,7 @@ class AbstractMinimizer(object):
         return {'m_tol': self._m_tol, 'grad_tol': self._grad_tol, 'iterMax': self._iterMax, 'truncation': self._truncation,
                 'relAlphaMin': self._relAlphaMin,
                 'scaleSearchDirection': self._scaleSearchDirection, 'initialAlpha': self._initialAlpha,
+                'initializeHessianInterval': self._initializeHessianInterval,
                 'line_search': self.getLineSearch().getOptions()}
 
     def setOptions(self, **opts):
@@ -949,6 +951,14 @@ class AbstractMinimizer(object):
         :key scaleSearchDirection: if set the search direction is rescaled using an estimation of the norm of the Hessian
         :type scaleSearchDirection: ``bool``
         :default scaleSearchDirection: True
+        :key initializeHessianInterval: if set, the inverse Hessian approximation of the cost function
+            is initialized (``getInverseHessianApproximation`` is called with ``initializeHessian=True``)
+            after this many iteration steps since it was initialized last. It is always initialized in
+            the first iteration step and after a restart following a breakdown. This is not a restart:
+            the L-BFGS history is kept; the nonlinear conjugate gradient method resets its search
+            direction to the preconditioned steepest descent direction.
+        :type initializeHessianInterval: positive ``int`` or ``None``
+        :default initializeHessianInterval: None
 
         Example of usage::
 
@@ -982,6 +992,11 @@ class AbstractMinimizer(object):
                 self._initialAlpha = max(float(opts[o]), EPSILON)
             elif o == 'scaleSearchDirection':
                 self._scaleSearchDirection = opts[o]
+            elif o == 'initializeHessianInterval':
+                if opts[o] is None:
+                    self._initializeHessianInterval = None
+                else:
+                    self._initializeHessianInterval = max(int(opts[o]), 1)
             else:
                 raise KeyError("invalid option '%s'" % o)
 
@@ -1118,6 +1133,13 @@ class AbstractMinimizer(object):
         self.logger.info("Starting line search with alpha  = %g." % (alpha, ))
         return alpha
 
+    def _isHessianInitializationDue(self, steps):
+        """
+        returns True if the inverse Hessian approximation is to be initialized
+        after `steps` iteration steps since its last initialization.
+        """
+        return self._initializeHessianInterval is not None and steps >= self._initializeHessianInterval
+
     def _isConverged(self, norm_m_new, norm_dm, Fm, Fm_new):
         """
         checks the stopping criteria for the step from `m` to `m_new`.
@@ -1194,10 +1216,15 @@ class MinimizerLBFGS(AbstractMinimizer):
             break_down = False
             s_and_y = []
             self.__initializeHessian = True
+            steps_since_initialization = 0
 
             while not converged and not break_down and iterCount < self._iterMax:
                 self.logger.info("********** iteration %3d **********" % iterCount)
                 self.logger.info("\tF(m) = %g" % Fm)
+                if self._isHessianInitializationDue(steps_since_initialization):
+                    # new inverse Hessian approximation; the history is kept:
+                    self.__initializeHessian = True
+                    steps_since_initialization = 0
                 # determine search direction
                 p = -self._twoLoop(H_scale, grad_Fm, s_and_y, m, args_m)
                 # Now we call the line search with F(m+alpha*p)
@@ -1249,6 +1276,7 @@ class MinimizerLBFGS(AbstractMinimizer):
                 args_m = args_m_new
                 norm_m = norm_m_new
                 iterCount += 1
+                steps_since_initialization += 1
                 self._setResult(m, Fm, values_m)
                 if not converged:
                     if rho > 0:
@@ -1333,12 +1361,14 @@ class MinimizerNLCG(AbstractMinimizer):
     Minimizer that uses the preconditioned nonlinear conjugate gradient method
     (Polak-Ribiere+ variant). The inverse Hessian approximation of the cost
     function (``getInverseHessianApproximation``) is used as preconditioner.
-    The preconditioner is initialized at the start and after a line search failure.
+    The preconditioner is initialized at the start, after a line search failure and,
+    if the option ``initializeHessianInterval`` is set, in these intervals.
 
-    The options ``m_tol``, ``grad_tol``, ``iterMax``, ``relAlphaMin`` and
-    ``initialAlpha`` are used; ``truncation`` and ``scaleSearchDirection`` are
-    ignored. The search direction is reset to the preconditioned steepest descent
-    direction if it is not a descent direction and after a line search failure.
+    The options ``m_tol``, ``grad_tol``, ``iterMax``, ``relAlphaMin``,
+    ``initialAlpha`` and ``initializeHessianInterval`` are used; ``truncation``
+    and ``scaleSearchDirection`` are ignored. The search direction is reset to the
+    preconditioned steepest descent direction if it is not a descent direction,
+    after a line search failure and when the preconditioner is initialized.
     See Chapter 5 of 'Numerical Optimization' by J. Nocedal for an explanation.
     """
     _c2 = 0.4
@@ -1378,6 +1408,7 @@ class MinimizerNLCG(AbstractMinimizer):
         s = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=True)
         delta = F.getDualProductAndCount(s, grad_Fm)
         p = -s
+        steps_since_initialization = 0
         converged = False
         iterCount_last_break_down = -1
         while not converged and iterCount < self._iterMax:
@@ -1401,6 +1432,7 @@ class MinimizerNLCG(AbstractMinimizer):
                 s = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=True)
                 delta = F.getDualProductAndCount(s, grad_Fm)
                 p = -s
+                steps_since_initialization = 0
                 alpha = self._initialAlpha
                 continue
             alpha = phi_new.alpha
@@ -1428,11 +1460,17 @@ class MinimizerNLCG(AbstractMinimizer):
             args_m = args_m_new
             norm_m = norm_m_new
             iterCount += 1
+            steps_since_initialization += 1
             self._setResult(m, Fm, values_m)
             if not converged:
-                s_new = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=False)
+                initialize = self._isHessianInitializationDue(steps_since_initialization)
+                if initialize:
+                    self.logger.debug("Preconditioner is initialized; search direction is reset.")
+                    steps_since_initialization = 0
+                s_new = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=initialize)
                 delta_new = F.getDualProductAndCount(s_new, grad_Fm)
-                if not delta > 0:
+                if initialize or not delta > 0:
+                    # conjugacy is lost with a new preconditioner
                     beta = 0.
                 else:
                     # Polak-Ribiere+: beta = max(<s_new, g_new - g_old> / <s_old, g_old>, 0)

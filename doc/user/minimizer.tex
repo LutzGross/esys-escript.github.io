@@ -77,8 +77,9 @@ The approximation is used as preconditioner and must be symmetric and
 positive definite.
 If building the approximation is expensive, it can be rebuilt only when
 \var{initializeHessian} is \True, which is the case in the first iteration
-step and when the minimizer is restarted after a breakdown, see
-Section~\ref{SEC:Minimizer:Algorithms}.
+step, when the minimizer is restarted after a breakdown, see
+Section~\ref{SEC:Minimizer:Algorithms}, and in the intervals set by the
+option \var{initializeHessianInterval}.
 By default \var{r} is returned, which assumes that m-type and g-type are the
 same.
 \item[\member{getSqueezeFactor}(m, p)] returns an upper bound for the step
@@ -211,6 +212,16 @@ is poor.
 \item[\var{scaleSearchDirection}] if \True, the L-BFGS search direction is
 rescaled using an estimate of the norm of the Hessian from the last step.
 The default is \True.
+\item[\var{initializeHessianInterval}] if set to $n$, the inverse Hessian
+approximation of the cost function is initialized (that is
+\member{getInverseHessianApproximation} is called with
+\var{initializeHessian=True}) after $n$ iteration steps since its last
+initialization. With the default \var{None} it is initialized only in the
+first iteration step and after a breakdown.
+This is useful if the approximation depends on $m$, as it is the case for the
+Rosenbrock example, and is expensive to build: for \class{MinimizerLBFGS}
+the example needs 241 cost function evaluations with the default and about
+160 with $n=10$.
 \end{description}
 \class{MinimizerNLCG} uses the same options except \var{truncation} and
 \var{scaleSearchDirection}.
@@ -388,6 +399,9 @@ If the line search fails again directly after a restart, the minimizer raises
 \class{MinimizerIterationIncurableBreakDown}.
 There are no scheduled restarts: the option \var{restart} of earlier
 versions is ignored.
+If the option \var{initializeHessianInterval} is set, the inverse Hessian
+approximation of the cost function is initialized in these intervals while
+the L-BFGS history is kept.
 
 \subsection{Nonlinear Conjugate Gradient}\index{nonlinear conjugate gradient}
 \class{MinimizerNLCG} implements the preconditioned nonlinear conjugate
@@ -403,12 +417,15 @@ p_{k} = -s_{k} + \beta_k \, p_{k-1} \mbox{ with }
 \end{equation}
 The search direction is reset to $-s_k$ if $p_k$ is not a descent direction
 and after a failed line search, where the preconditioner is also initialized.
+It is also reset whenever the preconditioner is initialized because of the
+option \var{initializeHessianInterval}, as the conjugacy of the search
+directions is lost with a new preconditioner.
 The line search uses $c_2=0.4$, as $c_2<\frac{1}{2}$ is required for the
 conjugate gradient method.
 The preconditioner must be positive definite at all points where it is
 initialized. Otherwise the search direction is not a descent direction, and
-when this happens again after a restart the minimization fails with
-\class{MinimizerIterationIncurableBreakDown}.
+when this happens again after a restart, the exception
+\class{MinimizerIterationIncurableBreakDown} is raised.
 In general \class{MinimizerLBFGS} needs fewer iteration steps; the conjugate
 gradient method needs less memory.
 

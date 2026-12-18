@@ -155,10 +155,25 @@ class QuadraticBadPreconditioner(Quadratic):
                 return -r
             return r
 
-class BreakDownTests(object):
+class QuadraticCountInitializations(Quadratic):
         """
-        tests of the restart after a breakdown, mixed into the test classes of
-        the minimizers which set MINIMIZER
+        Quadratic counting the initializations of its inverse Hessian approximation
+        (the identity)
+        """
+        def __init__(self):
+            super().__init__()
+            self.numInitializations = 0
+
+        def getInverseHessianApproximation(self, r, m, *args, initializeHessian=True):
+            if initializeHessian:
+                self.numInitializations += 1
+            return r
+
+class CommonMinimizerTests(object):
+        """
+        tests for all minimizers (restart after a breakdown, initialization of
+        the inverse Hessian approximation), mixed into the test classes of the
+        minimizers which set MINIMIZER
         """
         MINIMIZER = None
 
@@ -168,6 +183,26 @@ class BreakDownTests(object):
             solve.run(np.zeros((5,)))
             self.assertEqual(F.numInitializations, 2)
             self.assertTrue(np.allclose(solve.getResult(), F.m_true, rtol=1e-5))
+
+        def testInitializeHessianInterval(self):
+            """
+            with option initializeHessianInterval=n the inverse Hessian approximation
+            is initialized in the first step and then after every n steps.
+            """
+            for interval in (None, 1, 3):
+                F = QuadraticCountInitializations()
+                solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+                solve.setOptions(initializeHessianInterval=interval)
+                self.assertEqual(solve.getOptions()['initializeHessianInterval'], interval)
+                STEPS = []
+                solve.setCallback(lambda iterCount, **kwargs: STEPS.append(iterCount))
+                solve.run(np.zeros((5,)))
+                self.assertTrue(np.allclose(solve.getResult(), F.m_true, rtol=1e-5))
+                numSteps = STEPS[-1]
+                if interval is None:
+                    self.assertEqual(F.numInitializations, 1)
+                else:
+                    self.assertEqual(F.numInitializations, 1 + (numSteps - 1) // interval)
 
         def testExactStep(self):
             """
@@ -188,7 +223,7 @@ class BreakDownTests(object):
             self.assertRaises(MinimizerIterationIncurableBreakDown, solve.run, np.zeros((5,)))
             self.assertEqual(F.numInitializations, 2)
 
-class Test_MinimizerBFGS(BreakDownTests, unittest.TestCase):
+class Test_MinimizerBFGS(CommonMinimizerTests, unittest.TestCase):
     MINIMIZER = MinimizerLBFGS
 
     TEST1 = { 'p' : 2.5,
@@ -264,7 +299,8 @@ class Test_MinimizerBFGS(BreakDownTests, unittest.TestCase):
         'truncation' : 4,
         'relAlphaMin' : 6,
         'scaleSearchDirection' : 7,
-        'initialAlpha' : 8}
+        'initialAlpha' : 8,
+        'initializeHessianInterval' : 9}
 
         solve.setOptions(**OPTS)
         newOPTS=solve.getOptions()
@@ -378,7 +414,7 @@ class Test_MinimizerBFGS(BreakDownTests, unittest.TestCase):
         self.assertEqual(solve.getOptions()['m_tol'], 1e-6)
         self.assertIsNone(solve.getOptions()['grad_tol'])
 
-class Test_MinimizerNLCG(BreakDownTests, unittest.TestCase):
+class Test_MinimizerNLCG(CommonMinimizerTests, unittest.TestCase):
     MINIMIZER = MinimizerNLCG
 
     def run_test(self, test, **opts):
