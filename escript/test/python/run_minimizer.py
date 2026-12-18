@@ -23,7 +23,8 @@ __license__="""Licensed under the Apache License, version 2.0
 http://www.apache.org/licenses/LICENSE-2.0"""
 __url__="https://github.com/LutzGross/esys-escript.github.io"
 
-from esys.escript.minimizer import MinimizerLBFGS, MinimizerNLCG, CostFunction, MinimizerException
+from esys.escript.minimizer import MinimizerLBFGS, MinimizerNLCG, CostFunction, MinimizerException, \
+    MinimizerIterationIncurableBreakDown
 import esys.escriptcore.utestselect as unittest
 from esys.escriptcore.testing import *
 import sys
@@ -135,7 +136,61 @@ class Quadratic(CostFunction):
         def getGradient(self, m, *args):
             return self.A.T @ (self.A @ m - self.d) + self.mu * m
 
-class Test_MinimizerBFGS(unittest.TestCase):
+class QuadraticBadPreconditioner(Quadratic):
+        """
+        Quadratic whose inverse Hessian approximation is negative definite, so the
+        search direction is an ascent direction and the line search fails:
+        if alwaysBad is False only until it is initialized for the second time
+        (a breakdown the restart cures), otherwise always (an incurable breakdown).
+        """
+        def __init__(self, alwaysBad=False):
+            super().__init__()
+            self.alwaysBad = alwaysBad
+            self.numInitializations = 0
+
+        def getInverseHessianApproximation(self, r, m, *args, initializeHessian=True):
+            if initializeHessian:
+                self.numInitializations += 1
+            if self.alwaysBad or self.numInitializations < 2:
+                return -r
+            return r
+
+class BreakDownTests(object):
+        """
+        tests of the restart after a breakdown, mixed into the test classes of
+        the minimizers which set MINIMIZER
+        """
+        MINIMIZER = None
+
+        def testBreakDownRestart(self):
+            F = QuadraticBadPreconditioner(alwaysBad=False)
+            solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+            solve.run(np.zeros((5,)))
+            self.assertEqual(F.numInitializations, 2)
+            self.assertTrue(np.allclose(solve.getResult(), F.m_true, rtol=1e-5))
+
+        def testExactStep(self):
+            """
+            the first step hits the minimum exactly, so the next search direction
+            is zero, which is convergence and not an error
+            """
+            F = Quadratic(mu=0.)
+            F.A = np.eye(5)
+            F.m_true = F.d[:5].copy()
+            F.d = F.m_true.copy()
+            solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+            solve.run(np.zeros((5,)))
+            self.assertTrue(np.allclose(solve.getResult(), F.m_true))
+
+        def testIncurableBreakDown(self):
+            F = QuadraticBadPreconditioner(alwaysBad=True)
+            solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+            self.assertRaises(MinimizerIterationIncurableBreakDown, solve.run, np.zeros((5,)))
+            self.assertEqual(F.numInitializations, 2)
+
+class Test_MinimizerBFGS(BreakDownTests, unittest.TestCase):
+    MINIMIZER = MinimizerLBFGS
+
     TEST1 = { 'p' : 2.5,
               'data': [[  5.,    3.,   -2.,   -8.,    0.,  -10.,   -3.,    8.,   -7.,    1.,   -7.,    4.,    1.,   10.,  -10.,   -1.,    3.,    6.,   -7.,    3.,    9.,    0.,    2.,   -8.,    4.,    7.,    1.,    4.,    5.,   -7., ],
                      [  2.,   -2.,    3.,   10.,    2.,   -3.,   -2.,   -9.,  -10.,   -8.,    4.,   10.,   -6.,    3.,   -3.,    9.,   -2.,   -6.,   -6.,    8.,    5.,    9.,   -9.,    7.,    6.,    3.,    6.,    5.,    8.,   -1., ],
@@ -323,7 +378,9 @@ class Test_MinimizerBFGS(unittest.TestCase):
         self.assertEqual(solve.getOptions()['m_tol'], 1e-6)
         self.assertIsNone(solve.getOptions()['grad_tol'])
 
-class Test_MinimizerNLCG(unittest.TestCase):
+class Test_MinimizerNLCG(BreakDownTests, unittest.TestCase):
+    MINIMIZER = MinimizerNLCG
+
     def run_test(self, test, **opts):
         F = MinDist(**test)
         solve = MinimizerNLCG(F, iterMax=100, **opts)

@@ -417,12 +417,14 @@ The minimizers report their progress through the \PYTHON \module{logging}
 module. By default the minimizer uses a logger named after its class, for
 instance \var{esys.minimizer.MinimizerLBFGS}, and the child loggers
 \var{linesearch} and \var{linesearch.zoom} of this logger.
-The minimizers do not set a logging level; messages are shown only when
-logging is configured, for instance
+By default only warnings are shown: when the module is loaded the level of
+the logger \var{esys.minimizer} is set to \var{logging.WARNING}, unless a
+level has been set already. The progress of the minimization is shown with
 \begin{python}
 import logging
-logging.basicConfig(level=logging.INFO)
+logging.getLogger('esys.minimizer').setLevel(logging.INFO)
 \end{python}
+or, with even more detail, with level \var{logging.DEBUG}.
 A different logger can be passed to the constructor with the argument
 \var{logger}. After the minimization \member{logSummary()} writes the call
 statistics of the cost function to the logger.

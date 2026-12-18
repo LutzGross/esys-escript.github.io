@@ -31,10 +31,15 @@ import inspect
 import logging, sys, warnings
 EPSILON = sys.float_info.epsilon
 
-# The minimizers log to 'esys.minimizer' and its children. A library should not set
-# logging levels; the NullHandler only keeps the messages off stderr when the
-# application has not configured logging.
-logging.getLogger('esys.minimizer').addHandler(logging.NullHandler())
+# The minimizers log to 'esys.minimizer' and its children. esys.escript configures
+# logging at level INFO, so the progress messages of the minimizers are switched off
+# by default: the logger is set to WARNING unless a level has been set already.
+# Use logging.getLogger('esys.minimizer').setLevel(logging.INFO) to see them.
+# The NullHandler keeps the messages off stderr when logging is not configured.
+_minimizer_logger = logging.getLogger('esys.minimizer')
+if _minimizer_logger.level == logging.NOTSET:
+    _minimizer_logger.setLevel(logging.WARNING)
+_minimizer_logger.addHandler(logging.NullHandler())
 
 
 def _storeCostFunctionValues(values):
@@ -1083,13 +1088,15 @@ class AbstractMinimizer(object):
         """
         sets the minimal step size of the line search for search direction `p` and
         returns a valid initial step size for the line search based on `alpha`.
-        Returns ``None`` if the search direction is negligible, that is if even the
-        maximal step ``alphaMax * p`` is smaller than ``relAlphaMin * |m|``.
+        Returns ``None`` if the search direction is zero or negligible, that is if
+        even the maximal step ``alphaMax * p`` is smaller than ``relAlphaMin * |m|``.
         """
         F = self.getCostFunction()
         norm_p = F.getNormAndCount(p)
         if not norm_p > 0:
-            raise MinimizerException("Search direction is zero.")
+            # the (preconditioned) gradient vanishes: m is a stationary point.
+            self.logger.info("Search direction is zero.")
+            return None
         if norm_m > 0:
             alphaMin = self._relAlphaMin * norm_m / norm_p
         else:
@@ -1304,10 +1311,8 @@ class MinimizerLBFGS(AbstractMinimizer):
                                                                             *args_m)
         self.__initializeHessian = False
         norm_p = self.getCostFunction().getNormAndCount(p)
-        if not norm_p > 0:
-            raise MinimizerException("Approximate Hessian inverse returns zero.")
         # this is if one wants
-        if H_scale is not None and self._scaleSearchDirection:
+        if norm_p > 0 and H_scale is not None and self._scaleSearchDirection:
             p_dot_q = self.getCostFunction().getDualProductAndCount(p, q)
             if abs(p_dot_q) > 0:
                 #  we  would like to see that  h * norm(p)^2 = < H p, p> = < q, p> with h=norm(H)=H_scale
