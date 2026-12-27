@@ -884,6 +884,7 @@ class AbstractMinimizer(object):
         self._result_F = None
         self._result_values = None
         self._result_args = None
+        self._result_grad = None
         self._callback = None
         self._callbackTakesValues = False
         self.setOptions(m_tol=m_tol, grad_tol=grad_tol, iterMax=iterMax)
@@ -1120,15 +1121,25 @@ class AbstractMinimizer(object):
         """
         return self._result_args
 
-    def _setResult(self, m, Fm, values_m, args_m):
+    def getResultGradient(self):
         """
-        stores the current approximation, its cost function value(s) and the
-        cost function arguments.
+        Returns the gradient of the cost function for the result of the
+        minimization as returned by ``CostFunction.getGradient``.
+
+        :rtype: g-type
+        """
+        return self._result_grad
+
+    def _setResult(self, m, Fm, values_m, args_m, grad_Fm):
+        """
+        stores the current approximation, its cost function value(s), the
+        cost function arguments and the gradient.
         """
         self._result = m
         self._result_F = Fm
         self._result_values = values_m
         self._result_args = args_m
+        self._result_grad = grad_Fm
 
     def _evaluateCostFunction(self, m):
         """
@@ -1255,7 +1266,7 @@ class MinimizerLBFGS(AbstractMinimizer):
         iterCount = 0
         H_scale = None
         args_m, grad_Fm, norm_m, values_m, Fm = self._evaluateCostFunction(m)
-        self._setResult(m, Fm, values_m, args_m)
+        self._setResult(m, Fm, values_m, args_m, grad_Fm)
         self.logger.info("Initialization completed.")
 
         self.doCallback(iterCount=0, m=m, dm=None, Fm=Fm, values_m=values_m, grad_Fm=grad_Fm,
@@ -1334,7 +1345,7 @@ class MinimizerLBFGS(AbstractMinimizer):
                 norm_m = norm_m_new
                 iterCount += 1
                 steps_since_initialization += 1
-                self._setResult(m, Fm, values_m, args_m)
+                self._setResult(m, Fm, values_m, args_m, grad_Fm)
                 if not converged:
                     if rho > 0:
                         s_and_y.append((delta_m, delta_g, rho))
@@ -1460,7 +1471,7 @@ class MinimizerNLCG(AbstractMinimizer):
         iterCount = 0
         alpha = self._initialAlpha
         args_m, grad_Fm, norm_m, values_m, Fm = self._evaluateCostFunction(m)
-        self._setResult(m, Fm, values_m, args_m)
+        self._setResult(m, Fm, values_m, args_m, grad_Fm)
         self.logger.info("Initialization completed.")
         self.doCallback(iterCount=0, m=m, dm=None, Fm=Fm, values_m=values_m, grad_Fm=grad_Fm,
                         norm_m=norm_m, args_m=args_m, failed=False)
@@ -1525,7 +1536,7 @@ class MinimizerNLCG(AbstractMinimizer):
             norm_m = norm_m_new
             iterCount += 1
             steps_since_initialization += 1
-            self._setResult(m, Fm, values_m, args_m)
+            self._setResult(m, Fm, values_m, args_m, grad_Fm)
             if not converged:
                 initialize = self._isHessianInitializationDue(steps_since_initialization)
                 if initialize:
