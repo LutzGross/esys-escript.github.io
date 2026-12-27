@@ -161,6 +161,12 @@ m = solver.getResult()
 \member{getResult()}.
 The value of the cost function for the solution is returned by
 \member{getResultValue()}.
+\member{getResultArguments()} returns the arguments of the cost function for
+the solution as returned by \member{getArguments}, for instance to evaluate
+the gradient for the solution without recalculating the arguments:
+\begin{python}
+grad = F.getGradient(m, *solver.getResultArguments())
+\end{python}
 The cost function can also be set with \member{setCostFunction(F)}.
 
 \subsection{Stopping Criteria}\index{minimizer!stopping criterion}
