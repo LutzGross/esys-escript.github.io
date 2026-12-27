@@ -137,7 +137,10 @@ for name, Minimizer in [('LBFGS', MinimizerLBFGS), ('NLCG', MinimizerNLCG)]:
     # the terms of the cost function for the solution and their sum:
     valley, distance = solve.getResultValues()
     print("F(m) = %g (valley term = %g, distance term = %g)" % (solve.getResultValue(), valley, distance))
-    SUMMARY.append([name, TABLE[-1][0], F.Value_calls, solve.getResultValue()])
+    # the gradient of the cost function for the solution (no new evaluation needed):
+    grad_norm = np.linalg.norm(solve.getResultGradient(), np.inf)
+    print("|grad F(m)| = %g" % grad_norm)
+    SUMMARY.append([name, TABLE[-1][0], F.Value_calls, solve.getResultValue(), grad_norm])
 
     # plotting the convergency history of the cost function and its terms:
     plt.figure()
@@ -153,5 +156,5 @@ for name, Minimizer in [('LBFGS', MinimizerLBFGS), ('NLCG', MinimizerNLCG)]:
     plt.close()
 
 print("===== Summary =====")
-for name, steps, evaluations, value in SUMMARY:
-    print("%-6s: %4d iteration steps, %4d cost function evaluations, F(m) = %g" % (name, steps, evaluations, value))
+for name, steps, evaluations, value, grad_norm in SUMMARY:
+    print("%-6s: %4d iteration steps, %4d cost function evaluations, F(m) = %g, |grad F(m)| = %g" % (name, steps, evaluations, value, grad_norm))
