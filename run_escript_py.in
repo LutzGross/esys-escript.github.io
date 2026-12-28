@@ -398,7 +398,7 @@ def main():
         # Check to see if the python version we were compiled with matches the
         # one of PYTHON_CMD.
         compfull = get_buildvar('python_version')
-        m = re.search('^(?P<major>[^.])[.](?P<minor>[^.])[.].*$', compfull)
+        m = re.search('^(?P<major>[^.]+)[.](?P<minor>[^.]+)[.].*$', compfull)
         compmajor = m.group('major')
         compversion = compmajor+'.'+m.group('minor')
         if PYTHON_CMD == 'python': # if people have customised the command they
