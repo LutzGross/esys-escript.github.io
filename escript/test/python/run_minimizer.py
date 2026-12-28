@@ -137,6 +137,19 @@ class Quadratic(CostFunction):
         def getGradient(self, m, *args):
             return self.A.T @ (self.A @ m - self.d) + self.mu * m
 
+class QuadraticWithArguments(Quadratic):
+        """
+        Quadratic whose arguments are the residual A m - d, used by value and gradient
+        """
+        def getArguments(self, m):
+            return (self.A @ m - self.d,)
+
+        def getValue(self, m, *args):
+            return 0.5 * np.sum(args[0] ** 2), 0.5 * self.mu * np.sum(m ** 2)
+
+        def getGradient(self, m, *args):
+            return self.A.T @ args[0] + self.mu * m
+
 class QuadraticBadPreconditioner(Quadratic):
         """
         Quadratic whose inverse Hessian approximation is negative definite, so the
@@ -271,6 +284,34 @@ class CommonMinimizerTests(object):
             solve = self.MINIMIZER(F, m_tol=1e-9, grad_tol=None, iterMax=100)
             solve.setOptions(relAlphaMin=1e-8)
             self.assertRaises(MinimizerIterationIncurableBreakDown, solve.run, m0)
+
+        def testResultArgumentsAndGradient(self):
+            """
+            getResultArguments and getResultGradient return the arguments and the
+            gradient of the cost function for the result, as passed to the callback
+            in the last iteration step
+            """
+            F = QuadraticWithArguments()
+            solve = self.MINIMIZER(F, m_tol=1e-6, grad_tol=None, iterMax=100)
+            self.assertIsNone(solve.getResultArguments())
+            self.assertIsNone(solve.getResultGradient())
+            LAST = {}
+            def CB(iterCount, m, dm, Fm, grad_Fm, norm_m, args_m, failed):
+                LAST.update(m=m, args_m=args_m, grad_Fm=grad_Fm)
+            solve.setCallback(CB)
+            solve.run(np.zeros((5,)))
+            m = solve.getResult()
+            self.assertTrue(np.allclose(m, F.m_true, rtol=1e-5))
+            args = solve.getResultArguments()
+            self.assertIsInstance(args, tuple)
+            self.assertEqual(len(args), 1)
+            self.assertTrue(np.allclose(args[0], F.A @ m - F.d))
+            grad = solve.getResultGradient()
+            self.assertTrue(np.allclose(grad, F.getGradient(m, *F.getArguments(m))))
+            self.assertTrue(np.linalg.norm(grad) < 1e-5)
+            self.assertIs(LAST['m'], m)
+            self.assertIs(LAST['args_m'], args)
+            self.assertIs(LAST['grad_Fm'], grad)
 
         def testIncurableBreakDown(self):
             F = QuadraticBadPreconditioner(alwaysBad=True)
