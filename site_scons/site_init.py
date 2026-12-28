@@ -142,7 +142,11 @@ def write_launcher(env):
                 # Use %~dp0 (directory of this .cmd file) so the path works
                 # regardless of where escript is installed, and quote it to
                 # handle installation paths that contain spaces.
-                cmdfile.write('python "%~dp0run-escript.py" %*\n')
+                # Run the python escript was built with (as the posix launcher
+                # does via buildvars), not the first python on PATH: python
+                # >= 3.8 searches DLLs only in its own environment, so another
+                # interpreter cannot load escript's extension modules.
+                cmdfile.write('"%s" "%%~dp0run-escript.py" %%*\n' % env['pythoncmd'])
             with open(launchscript+'.py', 'w') as cmdfile:
                 cmdfile.write('import esys.escript.run_escript\n')
                 cmdfile.write('esys.escript.run_escript.main()')
