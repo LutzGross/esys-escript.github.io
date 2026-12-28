@@ -12,11 +12,11 @@
 #
 ##############################################################################
 
-import argparse, esys.escript, os, re, sys, subprocess
+import argparse, esys.escript, getpass, os, re, sys, subprocess, tempfile
 
 def which(cmd):
     hits = []
-    paths = env['PATH'].split(os.pathsep)
+    paths = os.environ.get('PATH', '').split(os.pathsep)
     for path in paths:
         hit = os.path.join(path, cmd)
         if os.path.isfile(hit):
@@ -91,12 +91,21 @@ def main():
 
     IS_WINDOWS = (os.name == 'nt')
     env = os.environ
+    # USERNAME/USER (and TEMP) can be missing, e.g. in the reduced environment
+    # SCons runs its commands with, so fall back instead of failing:
     if IS_WINDOWS:
-        tempdir, username = env['TEMP'], env['USERNAME']
+        tempdir = env.get('TEMP') or tempfile.gettempdir()
+        username = env.get('USERNAME')
         IS_DARWIN = False
     else:
-        tempdir, username = '/tmp', env['USER']
+        tempdir = '/tmp'
+        username = env.get('USER')
         IS_DARWIN = (os.uname()[0] == 'Darwin')
+    if not username:
+        try:
+            username = getpass.getuser()
+        except Exception:
+            username = 'escript'
     hostfile = os.path.join(tempdir, 'escript.'+username+'.'+str(os.getpid()))
 
     #Begin finding ESCRIPT_ROOT
@@ -111,7 +120,7 @@ def main():
     else:
         # We don't know the escript root so we need to work it out from the invocation
         # Need to match if the name contains /
-        if sys.argv[0].find(os.sep):
+        if os.sep in sys.argv[0] or (os.altsep and os.altsep in sys.argv[0]):
             # We are not using the PATH to find the script
             scriptdir = os.path.dirname(os.path.abspath(sys.argv[0]))
         else:
