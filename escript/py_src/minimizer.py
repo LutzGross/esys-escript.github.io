@@ -1373,7 +1373,7 @@ class MinimizerLBFGS(AbstractMinimizer):
             if break_down:
                 if not iterCount > iterCount_last_break_down:
                     non_curable_break_down = True
-                    self.logger.warning(">>>>> Incurable break down detected in step %d." % iterCount)
+                    self.logger.warning(">>>>> BFGS: Incurable break down detected in step %d." % iterCount)
                 else:
                     iterCount_last_break_down = iterCount
                     self.logger.debug("Break down detected in step %d. Iteration is restarted." % iterCount)
@@ -1381,11 +1381,11 @@ class MinimizerLBFGS(AbstractMinimizer):
         if converged:
             self.logger.info("Success after %d iterations!" % iterCount)
         elif non_curable_break_down:
-            self.logger.warning(">>>>>>>>>> Incurable breakdown! <<<<<<<<<<")
-            raise MinimizerIterationIncurableBreakDown("Gave up after %d steps." % iterCount)
+            self.logger.warning(">>>>>>>>>> BFGS: Incurable breakdown! <<<<<<<<<<")
+            raise MinimizerIterationIncurableBreakDown("BFGS: Gave up after %d steps." % iterCount)
         else:
-            self.logger.warning(">>>>>>>>>> Maximum number of iterations reached! <<<<<<<<<<")
-            raise MinimizerMaxIterReached("Gave up after %d steps." % iterCount)
+            self.logger.warning(">>>>>>>>>> BFGS: Maximum number of iterations reached! <<<<<<<<<<")
+            raise MinimizerMaxIterReached("BFGS: Gave up after %d steps." % iterCount)
         return self._result
 
     def _twoLoop(self, H_scale, grad_Fm, s_and_y, m, args_m):
@@ -1500,8 +1500,8 @@ class MinimizerNLCG(AbstractMinimizer):
                     converged = True
                     break
                 if not iterCount > iterCount_last_break_down:
-                    self.logger.warning(">>>>>>>>>> Incurable breakdown! <<<<<<<<<<")
-                    raise MinimizerIterationIncurableBreakDown("Gave up after %d steps." % iterCount)
+                    self.logger.warning(">>>>>>>>>> NLCG: Incurable breakdown! <<<<<<<<<<")
+                    raise MinimizerIterationIncurableBreakDown("NLCG: Gave up after %d steps." % iterCount)
                 iterCount_last_break_down = iterCount
                 self.logger.debug("Line search failed: %s. Iteration is restarted." % str(e))
                 s = F.getInverseHessianApproximationAndCount(grad_Fm, m, *args_m, initializeHessian=True)
@@ -1553,7 +1553,7 @@ class MinimizerNLCG(AbstractMinimizer):
                 p = -s_new + beta * p
                 dphi_new = F.getDualProductAndCount(p, grad_Fm)
                 if beta > 0 and not dphi_new < 0:
-                    self.logger.debug("Not a descent direction. Search direction is reset.")
+                    self.logger.debug("NLCG: Not a descent direction. Search direction is reset.")
                     p = -s_new
                     dphi_new = -delta_new
                     beta = 0.
@@ -1566,7 +1566,7 @@ class MinimizerNLCG(AbstractMinimizer):
                             norm_m=norm_m, args_m=args_m, failed=False)
 
         if not converged:
-            self.logger.warning(">>>>>>>>>> Maximum number of iterations reached! <<<<<<<<<<")
-            raise MinimizerMaxIterReached("Gave up after %d steps." % iterCount)
-        self.logger.info("Success after %d iterations!" % iterCount)
+            self.logger.warning(">>>>>>>>>> NLCG: Maximum number of iterations reached! <<<<<<<<<<")
+            raise MinimizerMaxIterReached("NLCG: Gave up after %d steps." % iterCount)
+        self.logger.info("NLCG: Success after %d iterations!" % iterCount)
         return self._result
